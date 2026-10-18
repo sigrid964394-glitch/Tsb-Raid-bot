@@ -203,7 +203,8 @@ class RallyBot(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
-        pass
+        # Automatically sync commands to Discord when the bot connects
+        await self.tree.sync()
 
 
 bot = RallyBot()
@@ -262,7 +263,8 @@ async def raidhistory(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
-@bot.tree.command(name="raidstart", description="Launch a new operation raid instantly")
+@bot.tree.command(name="raidstart", description="Launch a new operation raid instantly (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(
     operation_name="Name of the operation (e.g. Operation Silent Horizon)",
     target="Target group or players",
@@ -348,7 +350,8 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
             pass
 
 
-@bot.tree.command(name="raidend", description="End the active raid, show total time, distribute XP, and assign MVP")
+@bot.tree.command(name="raidend", description="End the active raid, show total time, distribute XP, and assign MVP (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(mvp="Optional MVP user to receive bonus XP")
 async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
     guild_id = interaction.guild_id
@@ -425,6 +428,17 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
             await log_channel.send(embed=embed)
         except Exception:
             pass
+
+
+# Error handling for admin check on raidstart & raidend
+@raidstart.error
+@raidend.error
+async def raid_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.MissingPermissions):
+        if interaction.response.is_done():
+            await interaction.followup.send("❌ You must have Administrator permissions to use this command.", ephemeral=True)
+        else:
+            await interaction.response.send_message("❌ You must have Administrator permissions to use this command.", ephemeral=True)
 
 
 @bot.tree.command(name="raidleaderboard", description="Show Raid XP leaderboard")
