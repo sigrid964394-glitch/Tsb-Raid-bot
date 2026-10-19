@@ -7,32 +7,28 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands, tasks
 
-# Securely load the token from environment variables
 TOKEN = os.getenv("TOKEN")
 
 if not TOKEN:
     print("CRITICAL ERROR: No TOKEN environment variable found!")
     exit(1)
 
-# Channel IDs specified by configuration
-STATUS_CHANNEL_ID = 1561357393370153062  # ⋲⋑current-raid-status⋲⋑
-ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
-LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
+STATUS_CHANNEL_ID = 1561357393370153062
+ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065
+LOG_CHANNEL_ID = 1561357393370153065
 
-# Absolute path targeting the Railway Volume at /app
 DATA_FILE = "/app/bot_data.json"
 
-# Global states
 active_raids = {}
 notification_subscribers = set()
 user_xp = {}
 user_joined_counts = {}
-user_streaks = {}  # user_id -> int
+user_streaks = {}
 host_counts = {}
-watchlist = {}  # roblox_username -> {"user_id": int, "last_status": str}
+watchlist = {}
 total_raids_history = 0
-announcement_message_ids = {}  # guild_id -> message object
-last_raid_timestamp = {}  # guild_id -> datetime
+announcement_message_ids = {}
+last_raid_timestamp = {}
 
 
 def load_data():
@@ -57,8 +53,10 @@ def load_data():
 
 def save_data():
     try:
-        # Ensure parent directory exists
-        os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
+        dirname = os.path.dirname(DATA_FILE)
+        if dirname and not os.path.exists(dirname):
+            os.makedirs(dirname, exist_ok=True)
+            
         data = {
             "subscribers": list(notification_subscribers),
             "user_xp": user_xp,
@@ -74,7 +72,6 @@ def save_data():
         print(f"Error saving data: {e}")
 
 
-# Load stored data safely on startup
 load_data()
 
 
@@ -84,7 +81,7 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     mins, secs = divmod(int(elapsed.total_seconds()), 60)
     timer_str = f"{mins}m {secs:02d}s"
 
-    responders_dict = raid_data["responders"]  # user_id -> squad_role
+    responders_dict = raid_data["responders"]
     total_count = len(responders_dict)
 
     heat_score = min(total_count * 10 + 11, 100)
@@ -92,7 +89,6 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     empty_blocks = 10 - filled_blocks
     heat_bar = "🔥" + ("🟥" * filled_blocks) + ("⬛" * empty_blocks)
 
-    # Group responders by dynamic Raider Roles
     squad_groups = {
         "🌙 Night Raider": [],
         "☀️ Day Raider": [],
@@ -129,10 +125,8 @@ async def update_raid_timer(guild: discord.Guild, message: discord.Message, raid
     while True:
         await asyncio.sleep(15)
         raid_data = active_raids.get(guild.id)
-
         if not raid_data or not raid_data.get("active") or raid_data.get("raid_id") != raid_id:
             break
-
         try:
             embed = build_raid_embed(raid_data)
             await message.edit(embed=embed)
@@ -142,7 +136,6 @@ async def update_raid_timer(guild: discord.Guild, message: discord.Message, raid
 
 async def update_status_channels(guild: discord.Guild, active: bool, raid_data=None):
     status_channel = guild.get_channel(STATUS_CHANNEL_ID)
-
     if status_channel:
         try:
             async for msg in status_channel.history(limit=3):
@@ -160,7 +153,6 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                     color=discord.Color.green()
                 )
                 status_embed.add_field(name="🌐 JOIN SERVER:", value=f"[**CLICK HERE TO JOIN**]({raid_data['server_link']})", inline=False)
-                
                 view = RaidButtons(server_url=raid_data["server_link"])
                 await status_channel.send(
                     content=f"@everyone 🚨 Active raid ongoing! Check <#{ANNOUNCEMENT_CHANNEL_ID}> or join below:", 
@@ -179,7 +171,6 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
             print(f"Could not update status channel: {e}")
 
 
-# Dropdown for Squad / Role Selection
 class SquadSelect(ui.Select):
     def __init__(self):
         options = [
@@ -216,7 +207,6 @@ class SquadSelect(ui.Select):
             save_data()
             msg = f"Joined live response as **{chosen_squad}**!"
 
-            # Automatically assign Discord role if available
             guild = interaction.guild
             if guild:
                 discord_role = discord.utils.get(guild.roles, name=chosen_role_name)
@@ -250,13 +240,10 @@ class RallyBot(commands.Bot):
 
     async def setup_hook(self):
         MY_SERVER_ID = discord.Object(id=1561357391574868051)
-
-        # 1. Zkopírujeme příkazy do tvého serveru a synchronizujeme
         self.tree.copy_global_to(guild=MY_SERVER_ID)
         synced = await self.tree.sync(guild=MY_SERVER_ID)
-        print(f"✅ Synchronizováno {len(synced)} příkazů přímo na server 1561357391574868051!")
+        print(f"✅ Synchronized {len(synced)} commands to server 1561357391574868051!")
 
-        # Auto-create roles on startup if missing
         guild = self.get_guild(1561357391574868051)
         if guild:
             roles_to_create = [
@@ -318,45 +305,49 @@ class RallyBot(commands.Bot):
 bot = RallyBot()
 
 
-@bot.tree.command(name="snipe", description="Check if a Roblox user is currently playing The Strongest Battlegrounds (Admin only)")
+@bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing The Strongest Battlegrounds (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(username="Roblox username to check")
 async def snipe(interaction: discord.Interaction, username: str):
     await interaction.response.defer(ephemeral=True)
 
     async with aiohttp.ClientSession() as session:
+        # Step 1: Get User ID
         payload = {"usernames": [username], "excludeBannedUsers": True}
         async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
             if resp.status != 200:
-                await interaction.followup.send("❌ Failed to connect to Roblox API.", ephemeral=True)
+                await interaction.followup.send("❌ Failed to reach Roblox Users API.", ephemeral=True)
                 return
             data = await resp.json()
             users = data.get("data", [])
             if not users:
-                await interaction.followup.send(f"❌ Could not find Roblox user **{username}**.", ephemeral=True)
+                await interaction.followup.send(f"❌ Roblox user **{username}** not found.", ephemeral=True)
                 return
             
             user_id = users[0]["id"]
             display_name = users[0]["displayName"]
             name = users[0]["name"]
 
+        # Step 2: Get Detailed Presence & Place Info
         presence_payload = {"userIds": [user_id]}
         async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as p_resp:
             if p_resp.status != 200:
-                await interaction.followup.send("❌ Failed to fetch user presence from Roblox.", ephemeral=True)
+                await interaction.followup.send("❌ Failed to reach Roblox Presence API.", ephemeral=True)
                 return
             p_data = await p_resp.json()
             presences = p_data.get("userPresences", [])
             if not presences:
-                await interaction.followup.send(f"❌ User **{name}** has presence hidden or is offline.", ephemeral=True)
+                await interaction.followup.send(f"❌ User **{name}** has a hidden status or is offline.", ephemeral=True)
                 return
             
             presence = presences[0]
-            user_presence_type = presence.get("userPresenceType")
+            user_presence_type = presence.get("userPresenceType") # 0: Offline, 1: Online, 2: In Game, 3: Studio
             game_name = presence.get("lastLocation", "Unknown")
+            place_id = presence.get("placeId")
+            root_place_id = presence.get("rootPlaceId")
 
             embed = discord.Embed(
-                title=f"🎯 Snipe Target: {name} (@{display_name})",
+                title=f"🎯 Precise Snipe: {name} (@{display_name})",
                 color=discord.Color.orange()
             )
 
@@ -364,17 +355,19 @@ async def snipe(interaction: discord.Interaction, username: str):
                 embed.description = "Status: **Offline 💤**"
                 embed.color = discord.Color.dark_gray()
             elif user_presence_type == 1:
-                embed.description = "Status: **Online (Website/App) 🌐**"
+                embed.description = "Status: **Online on Website/App 🌐**"
                 embed.color = discord.Color.blue()
             elif user_presence_type == 2:
-                is_tsb = "battlegrounds" in game_name.lower()
-                embed.description = f"Status: **In Game 🎮**\n📍 **Location/Game:** {game_name}"
+                # Highly precise TSB identification check
+                is_tsb = "battlegrounds" in game_name.lower() or place_id == 10449761463 or root_place_id == 10449761463
+                
+                embed.description = f"Status: **In Game 🎮**\n📍 **Server Location:** {game_name}\n🆔 **Place ID:** `{place_id}`"
                 if is_tsb:
                     embed.color = discord.Color.green()
-                    embed.add_field(name="⚠️ TARGET ACQUIRED", value="User appears to be playing **The Strongest Battlegrounds**!", inline=False)
+                    embed.add_field(name="🚨 TARGET ACQUIRED", value="User is actively playing **The Strongest Battlegrounds**!", inline=False)
                 else:
                     embed.color = discord.Color.yellow()
-                    embed.add_field(name="ℹ️ Note", value="User is in a Roblox game, but it might not be The Strongest Battlegrounds.", inline=False)
+                    embed.add_field(name="⚠️ Different Game", value="User is playing a Roblox game, but it is NOT The Strongest Battlegrounds.", inline=False)
             elif user_presence_type == 3:
                 embed.description = "Status: **In Roblox Studio 🛠️**"
 
