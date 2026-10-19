@@ -251,13 +251,10 @@ class RallyBot(commands.Bot):
     async def setup_hook(self):
         MY_SERVER_ID = discord.Object(id=1561357391574868051)
 
-        # 1. Clear old global commands to eliminate duplicate commands
-        self.tree.clear_commands(guild=None)
-        await self.tree.sync(guild=None)
-
-        # 2. Sync exclusively to your guild
+        # 1. Zkopírujeme příkazy do tvého serveru a synchronizujeme
         self.tree.copy_global_to(guild=MY_SERVER_ID)
-        await self.tree.sync(guild=MY_SERVER_ID)
+        synced = await self.tree.sync(guild=MY_SERVER_ID)
+        print(f"✅ Synchronizováno {len(synced)} příkazů přímo na server 1561357391574868051!")
 
         # Auto-create roles on startup if missing
         guild = self.get_guild(1561357391574868051)
@@ -276,7 +273,6 @@ class RallyBot(commands.Bot):
                         print(f"Could not auto-create role {r_name}: {e}")
 
         self.watchlist_loop.start()
-        print("Commands cleaned & synced successfully!")
 
     @tasks.loop(seconds=60)
     async def watchlist_loop(self):
