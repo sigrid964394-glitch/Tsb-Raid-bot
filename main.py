@@ -2,6 +2,7 @@ import asyncio
 import datetime
 import json
 import os
+import aiohttp
 import discord
 from discord import app_commands, ui
 from discord.ext import commands
@@ -237,6 +238,95 @@ async def raidunnotify(interaction: discord.Interaction):
         await interaction.followup.send("❌ You were not subscribed to raid DM alerts.", ephemeral=True)
 
 
+@bot.tree.command(name="raidsubscribers", description="View list of users opted into DM alerts (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+async def raidsubscribers(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    if not notification_subscribers:
+        await interaction.followup.send("No users are currently subscribed to raid DM alerts.", ephemeral=True)
+        return
+
+    sub_list = "\n".join([f"- <@{uid}> (`{uid}`)" for uid in notification_subscribers])
+    embed = discord.Embed(
+        title="📬 Raid DM Subscribers",
+        description=f"Total Subscribers: **{len(notification_subscribers)}**\n\n{sub_list}",
+        color=discord.Color.blurple()
+    )
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(name="snipe", description="Check if a Roblox user is currently playing The Strongest Battlegrounds (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(username="Roblox username to check")
+async def snipe(interaction: discord.Interaction, username: str):
+    await interaction.response.defer(ephemeral=True)
+
+    # Step 1: Get Roblox User ID from Username
+    async with aiohttp.ClientSession() as session:
+        payload = {"usernames": [username], "excludeBannedUsers": True}
+        async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
+            if resp.status != 200:
+                await interaction.followup.send("❌ Failed to connect to Roblox API.", ephemeral=True)
+                return
+            data = await resp.json()
+            users = data.get("data", [])
+            if not users:
+                await interaction.followup.send(f"❌ Could not find Roblox user **{username}**.", ephemeral=True)
+                return
+            
+            user_id = users[0]["id"]
+            display_name = users[0]["displayName"]
+            name = users[0]["name"]
+
+        # Step 2: Check User Presence
+        presence_payload = {"userIds": [user_id]}
+        async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as p_resp:
+            if p_resp.status != 200:
+                await interaction.followup.send("❌ Failed to fetch user presence from Roblox.", ephemeral=True)
+                return
+            p_data = await p_resp.json()
+            presence_list = p_data.get("presenceTypes", []) or p_data.get("userPresences", [])
+            
+            # Fallback parsing for Roblox presence structure
+            presences = p_data.get("userPresences", [])
+            if not presences:
+                await interaction.followup.send(f"❌ User **{name}** has their presence hidden or is offline.", ephemeral=True)
+                return
+            
+            presence = presences[0]
+            user_presence_type = presence.get("userPresenceType") # 0: Offline, 1: Online, 2: In Game, 3: In Studio
+            game_name = presence.get("lastLocation", "Unknown")
+            root_place_id = presence.get("rootPlaceId")
+            universe_id = presence.get("universeId")
+
+            embed = discord.Embed(
+                title=f"🎯 Snipe Target: {name} (@{display_name})",
+                color=discord.Color.orange()
+            )
+
+            if user_presence_type == 0:
+                embed.description = f"status: **Offline 💤**"
+                embed.color = discord.Color.dark_gray()
+            elif user_presence_type == 1:
+                embed.description = f"status: **Online (Website/App) 🌐**"
+                embed.color = discord.Color.blue()
+            elif user_presence_type == 2:
+                # The Strongest Battlegrounds Universe ID is typically 10449761463 (or check place/game name)
+                is_tsb = "battlegrounds" in game_name.lower() or universe_id == 10449761463
+                
+                embed.description = f"status: **In Game 🎮**\n📍 **Location/Game:** {game_name}"
+                if is_tsb:
+                    embed.color = discord.Color.green()
+                    embed.add_field(name="⚠️ TARGET ACQUIRED", value="User appears to be playing **The Strongest Battlegrounds**!", inline=False)
+                else:
+                    embed.color = discord.Color.yellow()
+                    embed.add_field(name="ℹ️ Note", value="User is in a Roblox game, but it might not be The Strongest Battlegrounds.", inline=False)
+            elif user_presence_type == 3:
+                embed.description = f"status: **In Roblox Studio 🛠️**"
+
+            await interaction.followup.send(embed=embed, ephemeral=True)
+
+
 @bot.tree.command(name="myraids", description="Check how many raids you have joined, hosted, and your total XP")
 async def myraids(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -433,9 +523,11 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
             pass
 
 
-# Error handling for admin check on raidstart & raidend
+# Error handling for admin checks on restricted commands
 @raidstart.error
 @raidend.error
+@raidsubscribers.error
+@snipe.error
 async def raid_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
     if isinstance(error, app_commands.MissingPermissions):
         if interaction.response.is_done():
