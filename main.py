@@ -203,8 +203,11 @@ class RallyBot(commands.Bot):
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
-        # Automatically sync commands to Discord when the bot connects
-        await self.tree.sync()
+        # Instantly sync commands to your specific server ID for immediate visibility
+        MY_SERVER_ID = discord.Object(id=1561357391574868051)
+        self.tree.copy_global_to(guild=MY_SERVER_ID)
+        await self.tree.sync(guild=MY_SERVER_ID)
+        print("Commands instantly synced to server 1561357391574868051!")
 
 
 bot = RallyBot()
