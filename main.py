@@ -7,11 +7,11 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands, tasks
 
-# Securely load the token from environment variables (Cloud hosting safe)
+# Securely load the token from environment variables
 TOKEN = os.getenv("TOKEN")
 
 if not TOKEN:
-    print("CRITICAL ERROR: No TOKEN environment variable found! Please set your bot token in your hosting provider's settings.")
+    print("CRITICAL ERROR: No TOKEN environment variable found!")
     exit(1)
 
 # Channel IDs specified by configuration
@@ -19,7 +19,8 @@ STATUS_CHANNEL_ID = 1561357393370153062  # ⋲⋑current-raid-status⋲⋑
 ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
 LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
 
-DATA_FILE = "bot_data.json"
+# Absolute path targeting the Railway Volume at /app
+DATA_FILE = "/app/bot_data.json"
 
 # Global states
 active_raids = {}
@@ -51,15 +52,13 @@ def load_data():
                 host_counts = {int(k): v for k, v in data.get("host_counts", {}).items()}
                 watchlist = data.get("watchlist", {})
         except Exception as e:
-            print(f"Notice: Resetting corrupted data file due to: {e}")
-            try:
-                os.remove(DATA_FILE)
-            except Exception:
-                pass
+            print(f"Notice: Could not load data file due to: {e}")
 
 
 def save_data():
     try:
+        # Ensure parent directory exists
+        os.makedirs(os.path.dirname(DATA_FILE), exist_ok=True)
         data = {
             "subscribers": list(notification_subscribers),
             "user_xp": user_xp,
@@ -93,7 +92,7 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     empty_blocks = 10 - filled_blocks
     heat_bar = "🔥" + ("🟥" * filled_blocks) + ("⬛" * empty_blocks)
 
-    # Group responders by new Raider Roles
+    # Group responders by dynamic Raider Roles
     squad_groups = {
         "🌙 Night Raider": [],
         "☀️ Day Raider": [],
@@ -118,7 +117,6 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     embed.add_field(name="⏱ ELAPSED TIME:", value=f"🟢 {timer_str}", inline=True)
     embed.add_field(name="🔥 HEAT LEVEL:", value=f"{heat_score}/100\n{heat_bar}", inline=False)
 
-    # Add organized squad lists
     for squad_name, members in squad_groups.items():
         m_list = "\n".join([f"- {m}" for m in members]) if members else "*Empty*"
         embed.add_field(name=f"{squad_name} ({len(members)}):", value=m_list, inline=True)
@@ -138,10 +136,8 @@ async def update_raid_timer(guild: discord.Guild, message: discord.Message, raid
         try:
             embed = build_raid_embed(raid_data)
             await message.edit(embed=embed)
-        except discord.NotFound:
+        except Exception:
             break
-        except discord.HTTPException:
-            pass
 
 
 async def update_status_channels(guild: discord.Guild, active: bool, raid_data=None):
@@ -220,7 +216,7 @@ class SquadSelect(ui.Select):
             save_data()
             msg = f"Joined live response as **{chosen_squad}**!"
 
-            # Automatically assign actual Discord Role to member if it exists
+            # Automatically assign Discord role if available
             guild = interaction.guild
             if guild:
                 discord_role = discord.utils.get(guild.roles, name=chosen_role_name)
@@ -254,10 +250,16 @@ class RallyBot(commands.Bot):
 
     async def setup_hook(self):
         MY_SERVER_ID = discord.Object(id=1561357391574868051)
+
+        # 1. Clear old global commands to eliminate duplicate commands
+        self.tree.clear_commands(guild=None)
+        await self.tree.sync(guild=None)
+
+        # 2. Sync exclusively to your guild
         self.tree.copy_global_to(guild=MY_SERVER_ID)
         await self.tree.sync(guild=MY_SERVER_ID)
 
-        # Auto-create the required Discord roles on startup if missing
+        # Auto-create roles on startup if missing
         guild = self.get_guild(1561357391574868051)
         if guild:
             roles_to_create = [
@@ -274,7 +276,7 @@ class RallyBot(commands.Bot):
                         print(f"Could not auto-create role {r_name}: {e}")
 
         self.watchlist_loop.start()
-        print("Commands synced & Watchlist Loop started!")
+        print("Commands cleaned & synced successfully!")
 
     @tasks.loop(seconds=60)
     async def watchlist_loop(self):
@@ -320,6 +322,69 @@ class RallyBot(commands.Bot):
 bot = RallyBot()
 
 
+@bot.tree.command(name="snipe", description="Check if a Roblox user is currently playing The Strongest Battlegrounds (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(username="Roblox username to check")
+async def snipe(interaction: discord.Interaction, username: str):
+    await interaction.response.defer(ephemeral=True)
+
+    async with aiohttp.ClientSession() as session:
+        payload = {"usernames": [username], "excludeBannedUsers": True}
+        async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
+            if resp.status != 200:
+                await interaction.followup.send("❌ Failed to connect to Roblox API.", ephemeral=True)
+                return
+            data = await resp.json()
+            users = data.get("data", [])
+            if not users:
+                await interaction.followup.send(f"❌ Could not find Roblox user **{username}**.", ephemeral=True)
+                return
+            
+            user_id = users[0]["id"]
+            display_name = users[0]["displayName"]
+            name = users[0]["name"]
+
+        presence_payload = {"userIds": [user_id]}
+        async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as p_resp:
+            if p_resp.status != 200:
+                await interaction.followup.send("❌ Failed to fetch user presence from Roblox.", ephemeral=True)
+                return
+            p_data = await p_resp.json()
+            presences = p_data.get("userPresences", [])
+            if not presences:
+                await interaction.followup.send(f"❌ User **{name}** has presence hidden or is offline.", ephemeral=True)
+                return
+            
+            presence = presences[0]
+            user_presence_type = presence.get("userPresenceType")
+            game_name = presence.get("lastLocation", "Unknown")
+
+            embed = discord.Embed(
+                title=f"🎯 Snipe Target: {name} (@{display_name})",
+                color=discord.Color.orange()
+            )
+
+            if user_presence_type == 0:
+                embed.description = "Status: **Offline 💤**"
+                embed.color = discord.Color.dark_gray()
+            elif user_presence_type == 1:
+                embed.description = "Status: **Online (Website/App) 🌐**"
+                embed.color = discord.Color.blue()
+            elif user_presence_type == 2:
+                is_tsb = "battlegrounds" in game_name.lower()
+                embed.description = f"Status: **In Game 🎮**\n📍 **Location/Game:** {game_name}"
+                if is_tsb:
+                    embed.color = discord.Color.green()
+                    embed.add_field(name="⚠️ TARGET ACQUIRED", value="User appears to be playing **The Strongest Battlegrounds**!", inline=False)
+                else:
+                    embed.color = discord.Color.yellow()
+                    embed.add_field(name="ℹ️ Note", value="User is in a Roblox game, but it might not be The Strongest Battlegrounds.", inline=False)
+            elif user_presence_type == 3:
+                embed.description = "Status: **In Roblox Studio 🛠️**"
+
+            await interaction.followup.send(embed=embed, ephemeral=True)
+
+
 @bot.tree.command(name="watchadd", description="Add a Roblox user to automated target watchlist (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def watchadd(interaction: discord.Interaction, username: str):
@@ -335,12 +400,11 @@ async def watchadd(interaction: discord.Interaction, username: str):
             if not users:
                 await interaction.followup.send(f"❌ Could not find Roblox user **{username}**.", ephemeral=True)
                 return
-            
             uid = users[0]["id"]
             name = users[0]["name"]
             watchlist[name] = {"user_id": uid, "last_status": "OFFLINE"}
             save_data()
-            await interaction.followup.send(f"✅ Added **{name}** (`{uid}`) to automated background watchlist!", ephemeral=True)
+            await interaction.followup.send(f"✅ Added **{name}** (`{uid}`) to watchlist!", ephemeral=True)
 
 
 @bot.tree.command(name="watchremove", description="Remove a Roblox user from automated watchlist (Admin only)")
@@ -362,7 +426,6 @@ async def watchlist_cmd(interaction: discord.Interaction):
     if not watchlist:
         await interaction.followup.send("Watchlist is currently empty.", ephemeral=True)
         return
-
     txt = "\n".join([f"- **{u}**: Status = `{d['last_status']}`" for u, d in watchlist.items()])
     embed = discord.Embed(title="🎯 Target Watchlist", description=txt, color=discord.Color.dark_red())
     await interaction.followup.send(embed=embed, ephemeral=True)
@@ -373,9 +436,7 @@ async def watchlist_cmd(interaction: discord.Interaction):
 async def rally(interaction: discord.Interaction):
     await interaction.response.defer()
     guild = interaction.guild
-
     voice_chan = await guild.create_voice_channel(name="🔊 🚨-EMERGENCY-RALLY", reason="Emergency Rally Call")
-    
     embed = discord.Embed(
         title="🚨 EMERGENCY CLAN RALLY — ALL UNITS ASSEMBLE 🚨",
         description=f"An immediate call-to-arms has been sounded by **{interaction.user.display_name}**!\n\nJoin the voice channel immediately: <#{voice_chan.id}>",
@@ -430,26 +491,21 @@ async def myraids(interaction: discord.Interaction):
 
 @bot.tree.command(name="raidstart", description="Launch a new operation raid instantly (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(
-    operation_name="Name of the operation (e.g. Operation Silent Horizon)",
-    target="Target group or players",
-    server_link="Roblox server link",
-)
+@app_commands.describe(operation_name="Operation name", target="Target group", server_link="Roblox link")
 async def raidstart(interaction: discord.Interaction, operation_name: str, target: str, server_link: str):
     global total_raids_history
     await interaction.response.defer(ephemeral=True)
-
     guild_id = interaction.guild_id
 
     if guild_id in active_raids and active_raids[guild_id].get("active"):
-        await interaction.followup.send("❌ An active raid is already in progress! End it before starting a new one.", ephemeral=True)
+        await interaction.followup.send("❌ An active raid is already in progress!", ephemeral=True)
         return
 
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     last_time = last_raid_timestamp.get(guild_id)
     if last_time and (now_utc - last_time).total_seconds() < 60:
         remaining = int(60 - (now_utc - last_time).total_seconds())
-        await interaction.followup.send(f"⏳ Raid cooldown active! Please wait {remaining} seconds before launching another operation.", ephemeral=True)
+        await interaction.followup.send(f"⏳ Cooldown active! Wait {remaining}s.", ephemeral=True)
         return
 
     link = server_link.strip()
@@ -463,25 +519,22 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
     save_data()
 
     raid_id = total_raids_history
-
     raid_data = {
         "active": True,
         "operation_name": operation_name,
         "target": target,
         "server_link": link,
         "raid_id": raid_id,
-        "responders": {},  # user_id -> squad_name
+        "responders": {},
         "host": interaction.user,
         "start_time": now_utc,
         "message_id": None,
         "channel_id": ANNOUNCEMENT_CHANNEL_ID,
     }
-
     active_raids[guild_id] = raid_data
 
     embed = build_raid_embed(raid_data)
     view = RaidButtons(server_url=link)
-
     await interaction.followup.send("✅ Raid launched successfully!", ephemeral=True)
 
     announcement_channel = interaction.guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
@@ -512,9 +565,9 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
             pass
 
 
-@bot.tree.command(name="raidend", description="End the active raid, show total time, distribute XP with streak bonuses (Admin only)")
+@bot.tree.command(name="raidend", description="End active raid, distribute XP with streaks (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(mvp="Optional MVP user to receive bonus XP")
+@app_commands.describe(mvp="Optional MVP user")
 async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
     guild_id = interaction.guild_id
     raid_data = active_raids.get(guild_id)
@@ -524,7 +577,6 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
         return
 
     await interaction.response.defer()
-
     raid_data["active"] = False
     now = datetime.datetime.now(datetime.timezone.utc)
     elapsed = now - raid_data["start_time"]
@@ -543,7 +595,7 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
 
     await update_status_channels(interaction.guild, active=False)
 
-    responders = raid_data["responders"]  # user_id -> squad
+    responders = raid_data["responders"]
     xp_awarded_base = 100
     host_bonus = 150
     mvp_bonus = 150
@@ -551,10 +603,8 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
     for uid in responders.keys():
         current_streak = user_streaks.get(uid, 0) + 1
         user_streaks[uid] = current_streak
-        
         streak_multiplier = min(1.0 + (current_streak * 0.1), 2.0)
         final_xp = int(xp_awarded_base * streak_multiplier)
-        
         user_xp[uid] = user_xp.get(uid, 0) + final_xp
 
     host_id = raid_data["host"].id
@@ -573,7 +623,6 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
     embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
     embed.add_field(name="👥 Total Participants:", value=str(len(responders)), inline=True)
     embed.add_field(name="👑 Host Bonus:", value=f"<@{host_id}> (+{host_bonus} XP)", inline=True)
-    
     if mvp:
         embed.add_field(name="🌟 Raid MVP:", value=f"<@{mvp.id}> (+{mvp_bonus} XP)", inline=True)
 
@@ -588,7 +637,6 @@ async def raidleaderboard(interaction: discord.Interaction):
         return
 
     sorted_xp = sorted(user_xp.items(), key=lambda x: x[1], reverse=True)[:10]
-
     embed = discord.Embed(title="🏆 RAID XP LEADERBOARD", color=discord.Color.blue())
     lb_text = ""
     medals = ["🥇", "🥈", "🥉"]
