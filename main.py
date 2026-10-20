@@ -7,28 +7,32 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands, tasks
 
+# Securely load the token from environment variables
 TOKEN = os.getenv("TOKEN")
 
 if not TOKEN:
     print("CRITICAL ERROR: No TOKEN environment variable found!")
     exit(1)
 
-STATUS_CHANNEL_ID = 1561357393370153062
-ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065
-LOG_CHANNEL_ID = 1561357393370153065
+# Channel IDs specified by configuration
+STATUS_CHANNEL_ID = 1561357393370153062  # ⋲⋑current-raid-status⋲⋑
+ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
+LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
 
-DATA_FILE = "/app/bot_data.json"
+# Absolute path targeting the Railway Volume at /app/data to preserve past history
+DATA_FILE = "/app/data/bot_data.json"
 
+# Global states
 active_raids = {}
 notification_subscribers = set()
 user_xp = {}
 user_joined_counts = {}
-user_streaks = {}
+user_streaks = {}  # user_id -> int
 host_counts = {}
-watchlist = {}
+watchlist = {}  # roblox_username -> {"user_id": int, "last_status": str}
 total_raids_history = 0
-announcement_message_ids = {}
-last_raid_timestamp = {}
+announcement_message_ids = {}  # guild_id -> message object
+last_raid_timestamp = {}  # guild_id -> datetime
 
 
 def load_data():
@@ -47,6 +51,7 @@ def load_data():
                 total_raids_history = data.get("total_raids_history", 0)
                 host_counts = {int(k): v for k, v in data.get("host_counts", {}).items()}
                 watchlist = data.get("watchlist", {})
+                print("✅ Successfully loaded past persistent bot data!")
         except Exception as e:
             print(f"Notice: Could not load data file due to: {e}")
 
@@ -72,6 +77,7 @@ def save_data():
         print(f"Error saving data: {e}")
 
 
+# Load stored history safely on startup
 load_data()
 
 
@@ -312,7 +318,6 @@ async def snipe(interaction: discord.Interaction, username: str):
     await interaction.response.defer(ephemeral=True)
 
     async with aiohttp.ClientSession() as session:
-        # Step 1: Get User ID
         payload = {"usernames": [username], "excludeBannedUsers": True}
         async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
             if resp.status != 200:
@@ -328,7 +333,6 @@ async def snipe(interaction: discord.Interaction, username: str):
             display_name = users[0]["displayName"]
             name = users[0]["name"]
 
-        # Step 2: Get Detailed Presence & Place Info
         presence_payload = {"userIds": [user_id]}
         async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as p_resp:
             if p_resp.status != 200:
@@ -341,7 +345,7 @@ async def snipe(interaction: discord.Interaction, username: str):
                 return
             
             presence = presences[0]
-            user_presence_type = presence.get("userPresenceType") # 0: Offline, 1: Online, 2: In Game, 3: Studio
+            user_presence_type = presence.get("userPresenceType")
             game_name = presence.get("lastLocation", "Unknown")
             place_id = presence.get("placeId")
             root_place_id = presence.get("rootPlaceId")
@@ -358,7 +362,6 @@ async def snipe(interaction: discord.Interaction, username: str):
                 embed.description = "Status: **Online on Website/App 🌐**"
                 embed.color = discord.Color.blue()
             elif user_presence_type == 2:
-                # Highly precise TSB identification check
                 is_tsb = "battlegrounds" in game_name.lower() or place_id == 10449761463 or root_place_id == 10449761463
                 
                 embed.description = f"Status: **In Game 🎮**\n📍 **Server Location:** {game_name}\n🆔 **Place ID:** `{place_id}`"
@@ -423,7 +426,7 @@ async def watchlist_cmd(interaction: discord.Interaction):
 @bot.tree.command(name="rally", description="Launch an emergency rally ping and create temp voice lobby (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def rally(interaction: discord.Interaction):
-    await interaction.response.defer()
+    await interaction.response.defer(ephemeral=True)
     guild = interaction.guild
     voice_chan = await guild.create_voice_channel(name="🔊 🚨-EMERGENCY-RALLY", reason="Emergency Rally Call")
     embed = discord.Embed(
@@ -431,7 +434,7 @@ async def rally(interaction: discord.Interaction):
         description=f"An immediate call-to-arms has been sounded by **{interaction.user.display_name}**!\n\nJoin the voice channel immediately: <#{voice_chan.id}>",
         color=discord.Color.dark_red()
     )
-    await interaction.followup.send(content="@everyone 🚨 **EMERGENCY RALLY!**", embed=embed)
+    await interaction.followup.send(content="@everyone 🚨 **EMERGENCY RALLY!**", embed=embed, ephemeral=False)
 
 
 @bot.tree.command(name="raidnotify", description="Opt-in to direct message alerts when a raid starts")
@@ -558,14 +561,15 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(mvp="Optional MVP user")
 async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
+    await interaction.response.defer(ephemeral=False)
+    
     guild_id = interaction.guild_id
     raid_data = active_raids.get(guild_id)
 
     if not raid_data or not raid_data.get("active"):
-        await interaction.response.send_message("No raid is currently active to end.", ephemeral=True)
+        await interaction.followup.send("No raid is currently active to end.", ephemeral=True)
         return
 
-    await interaction.response.defer()
     raid_data["active"] = False
     now = datetime.datetime.now(datetime.timezone.utc)
     elapsed = now - raid_data["start_time"]
@@ -582,7 +586,10 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
         except Exception:
             pass
 
-    await update_status_channels(interaction.guild, active=False)
+    try:
+        await update_status_channels(interaction.guild, active=False)
+    except Exception as e:
+        print(f"Error updating status channels: {e}")
 
     responders = raid_data["responders"]
     xp_awarded_base = 100
