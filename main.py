@@ -19,6 +19,10 @@ if not TOKEN:
 STATUS_CHANNEL_ID = 1561357393370153062  # current-raid-status
 ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
 LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
+STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist alerts
+
+# Role ID to ping for watchlist alerts every 5 hours
+WATCHLIST_PING_ROLE_ID = 1482785026604269866
 
 # Line Check / Queue Channel IDs
 LINE_LIST_CHANNEL_ID = 1562111061551878215  # Channel where the 1-100 list Embed is posted
@@ -43,6 +47,7 @@ loa_records = {}  # user_id -> {"reason": str, "start": str}
 total_raids_history = 0
 announcement_message_ids = {}  # guild_id -> message object
 last_raid_timestamp = {}  # guild_id -> datetime
+last_watchlist_ping_timestamp = None  # Tracks 5-hour rate limit for watchlist role pings
 
 # Line Check Global State
 active_line_check = {
@@ -98,6 +103,44 @@ def save_data():
 
 # Load stored history safely on startup
 load_data()
+
+
+async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> str | None:
+    """Fetches official Roblox user headshot thumbnail."""
+    url = f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png&isCircular=false"
+    try:
+        async with session.get(url) as resp:
+            if resp.status == 200:
+                data = await resp.json()
+                data_list = data.get("data", [])
+                if data_list:
+                    return data_list[0].get("imageUrl")
+    except Exception:
+        pass
+    return None
+
+
+async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_id: int, user_id: int) -> str | None:
+    """Public server scanner fallback if user's privacy settings hide Job ID."""
+    cursor = ""
+    for _ in range(3):  # Check first 3 pages of active public servers
+        url = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100&cursor={cursor}"
+        try:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    break
+                data = await resp.json()
+                servers = data.get("data", [])
+                for server in servers:
+                    player_ids = server.get("playerIds", [])
+                    if user_id in player_ids:
+                        return server.get("id")
+                cursor = data.get("nextPageCursor")
+                if not cursor:
+                    break
+        except Exception:
+            break
+    return None
 
 
 def build_raid_embed(raid_data: dict) -> discord.Embed:
@@ -312,6 +355,12 @@ class RaidButtons(ui.View):
         self.add_item(SquadSelect())
 
 
+class WatchlistActionView(ui.View):
+    def __init__(self, join_url: str):
+        super().__init__(timeout=None)
+        self.add_item(ui.Button(label="🌐 Join Target Server", url=join_url, style=discord.ButtonStyle.link))
+
+
 class RallyBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
@@ -387,6 +436,7 @@ class RallyBot(commands.Bot):
 
     @tasks.loop(seconds=60)
     async def watchlist_loop(self):
+        global last_watchlist_ping_timestamp
         if not watchlist:
             return
 
@@ -414,20 +464,40 @@ class RallyBot(commands.Bot):
                                 watchlist[username]["last_status"] = "TSB"
                                 save_data()
 
-                                channel = self.get_channel(ANNOUNCEMENT_CHANNEL_ID)
-                                if channel:
+                                # Route watchlist alert to staff channel (1561414296100016278)
+                                staff_channel = self.get_channel(STAFF_CHANNEL_ID)
+                                if staff_channel:
+                                    avatar_url = await get_user_avatar_url(session, user_id)
+
                                     alert_embed = discord.Embed(
-                                        title="🚨 AUTO-WATCHLIST SPOTTED IN GAME!",
-                                        description=f"Target **{username}** was detected playing **The Strongest Battlegrounds**!",
+                                        title="🚨 STAFF WATCHLIST: TARGET DETECTED IN TSB!",
+                                        description=f"Target **{username}** was detected actively playing **The Strongest Battlegrounds**!",
                                         color=discord.Color.brand_red()
                                     )
                                     alert_embed.add_field(name="📍 Location", value=game_name, inline=False)
-                                    
-                                    if job_id:
-                                        join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
-                                        alert_embed.add_field(name="🌐 Direct Server Join", value=f"[**CLICK HERE TO JOIN EXACT SERVER**]({join_url})", inline=False)
+                                    if avatar_url:
+                                        alert_embed.set_thumbnail(url=avatar_url)
 
-                                    await channel.send(content="@everyone 🎯 **TARGET SPOTTED!**", embed=alert_embed)
+                                    # Check fallback scanner if Job ID is missing
+                                    if not job_id and place_id:
+                                        job_id = await scan_public_servers_for_player(session, place_id, user_id)
+
+                                    view = None
+                                    if job_id and place_id:
+                                        join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
+                                        alert_embed.add_field(name="🌐 Direct Server Join", value=f"[**CLICK HERE TO JOIN TARGET**]({join_url})", inline=False)
+                                        view = WatchlistActionView(join_url=join_url)
+
+                                    # Ping role 1482785026604269866 at most once every 5 hours
+                                    now = datetime.datetime.now(datetime.timezone.utc)
+                                    should_ping = False
+                                    if last_watchlist_ping_timestamp is None or (now - last_watchlist_ping_timestamp).total_seconds() >= 18000:
+                                        should_ping = True
+                                        last_watchlist_ping_timestamp = now
+
+                                    ping_content = f"<@&{WATCHLIST_PING_ROLE_ID}> 🎯 **TARGET SPOTTED!**" if should_ping else "🎯 **TARGET SPOTTED!**"
+
+                                    await staff_channel.send(content=ping_content, embed=alert_embed, view=view)
                             elif u_type != 2:
                                 watchlist[username]["last_status"] = "OFFLINE"
                                 save_data()
@@ -619,7 +689,7 @@ async def dmall(interaction: discord.Interaction):
                 view=view
             )
             success_count += 1
-            await asyncio.sleep(0.5)  # Safe rate limit delay
+            await asyncio.sleep(0.5)
         except Exception:
             fail_count += 1
 
@@ -655,7 +725,7 @@ async def loaremove(interaction: discord.Interaction):
         await interaction.followup.send("❌ You do not have an active Leave of Absence logged.", ephemeral=True)
 
 
-@bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing The Strongest Battlegrounds with Join Link")
+@bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing The Strongest Battlegrounds with Join Link & Avatar")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(username="Roblox username to check")
 async def snipe(interaction: discord.Interaction, username: str):
@@ -676,6 +746,20 @@ async def snipe(interaction: discord.Interaction, username: str):
             user_id = users[0]["id"]
             display_name = users[0]["displayName"]
             name = users[0]["name"]
+
+        # Fetch Roblox account creation details
+        created_str = "Unknown"
+        account_age_days = "Unknown"
+        async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as u_resp:
+            if u_resp.status == 200:
+                u_data = await u_resp.json()
+                created_raw = u_data.get("created")
+                if created_raw:
+                    dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                    created_str = dt.strftime("%Y-%m-%d")
+                    account_age_days = (datetime.datetime.now(datetime.timezone.utc) - dt).days
+
+        avatar_url = await get_user_avatar_url(session, user_id)
 
         presence_payload = {"userIds": [user_id]}
         async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as p_resp:
@@ -699,6 +783,11 @@ async def snipe(interaction: discord.Interaction, username: str):
                 color=discord.Color.orange()
             )
 
+            if avatar_url:
+                embed.set_thumbnail(url=avatar_url)
+
+            embed.add_field(name="📅 Created:", value=f"{created_str} (`{account_age_days}` days old)", inline=True)
+
             if user_presence_type == 0:
                 embed.description = "Status: **Offline 💤**"
                 embed.color = discord.Color.dark_gray()
@@ -710,6 +799,10 @@ async def snipe(interaction: discord.Interaction, username: str):
                 
                 embed.description = f"Status: **In Game 🎮**\n📍 **Location:** {game_name}\n🆔 **Place ID:** `{place_id}`"
                 
+                # Public server scanner fallback if Job ID is hidden
+                if not job_id and place_id:
+                    job_id = await scan_public_servers_for_player(session, place_id, user_id)
+
                 if job_id:
                     join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
                     embed.add_field(name="🚀 DIRECT SERVER JOIN LINK:", value=f"[**CLICK TO JOIN EXACT SERVER**]({join_url})", inline=False)
