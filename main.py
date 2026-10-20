@@ -19,7 +19,7 @@ if not TOKEN:
 STATUS_CHANNEL_ID = 1561357393370153062  # current-raid-status
 ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
 LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
-STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist alerts
+STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist & alt alerts
 
 # Role ID to ping for watchlist alerts every 5 hours
 WATCHLIST_PING_ROLE_ID = 1482785026604269866
@@ -44,6 +44,7 @@ user_streaks = {}  # user_id -> int
 host_counts = {}
 watchlist = {}  # roblox_username -> {"user_id": int, "last_status": str}
 loa_records = {}  # user_id -> {"reason": str, "start": str}
+verified_users = {}  # discord_user_id -> {"roblox_name": str, "roblox_id": int}
 total_raids_history = 0
 announcement_message_ids = {}  # guild_id -> message object
 last_raid_timestamp = {}  # guild_id -> datetime
@@ -58,7 +59,7 @@ active_line_check = {
 
 
 def load_data():
-    global notification_subscribers, user_xp, user_joined_counts, user_streaks, total_raids_history, host_counts, watchlist, loa_records
+    global notification_subscribers, user_xp, user_joined_counts, user_streaks, total_raids_history, host_counts, watchlist, loa_records, verified_users
     if os.path.exists(DATA_FILE):
         try:
             with open(DATA_FILE, "r") as f:
@@ -74,6 +75,7 @@ def load_data():
                 host_counts = {int(k): v for k, v in data.get("host_counts", {}).items()}
                 watchlist = data.get("watchlist", {})
                 loa_records = {int(k): v for k, v in data.get("loa_records", {}).items()}
+                verified_users = {int(k): v for k, v in data.get("verified_users", {}).items()}
                 print("✅ Successfully loaded past persistent bot data!")
         except Exception as e:
             print(f"Notice: Could not load data file due to: {e}")
@@ -93,7 +95,8 @@ def save_data():
             "total_raids_history": total_raids_history,
             "host_counts": host_counts,
             "watchlist": watchlist,
-            "loa_records": loa_records
+            "loa_records": loa_records,
+            "verified_users": verified_users
         }
         with open(DATA_FILE, "w") as f:
             json.dump(data, f, indent=4)
@@ -123,7 +126,7 @@ async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> s
 async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_id: int, user_id: int) -> str | None:
     """Public server scanner fallback if user's privacy settings hide Job ID."""
     cursor = ""
-    for _ in range(3):  # Check first 3 pages of active public servers
+    for _ in range(3):
         url = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100&cursor={cursor}"
         try:
             async with session.get(url) as resp:
@@ -144,18 +147,15 @@ async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_i
 
 
 def build_raid_embed(raid_data: dict) -> discord.Embed:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    elapsed = now - raid_data["start_time"]
-    mins, secs = divmod(int(elapsed.total_seconds()), 60)
-    timer_str = f"{mins}m {secs:02d}s"
-
+    start_time_unix = int(raid_data["start_time"].timestamp())
+    
     responders_dict = raid_data["responders"]
     total_count = len(responders_dict)
 
     heat_score = min(total_count * 10 + 11, 100)
     filled_blocks = min(heat_score // 10, 10)
     empty_blocks = 10 - filled_blocks
-    heat_bar = "🔥" + ("🟥" * filled_blocks) + ("⬛" * empty_blocks)
+    heat_bar = "🔥 [" + ("█" * filled_blocks) + ("░" * empty_blocks) + f"] **{heat_score}%**"
 
     squad_groups = {
         "🌙 Night Raider": [],
@@ -170,24 +170,39 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
             squad_groups["⚡ All Day Raider"].append(f"<@{uid}>")
 
     embed = discord.Embed(
-        title="💥💥 RAID IN PROGRESS — MOVE NOW! 💥💥",
-        description=f"**{raid_data['operation_name']}**",
+        title="⚔️ OPERATION DEPLOYMENT — COMBAT ACTIVE",
+        description=(
+            f"### 🎯 Operation: `{raid_data['operation_name']}`\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"**Target Clan / Group:** `{raid_data['target']}`\n"
+            f"**Launched:** <t:{start_time_unix}:R> (<t:{start_time_unix}:t>)\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+        ),
         color=discord.Color.red(),
     )
 
-    embed.add_field(name="🔴 TARGET:", value=f"**{raid_data['target']}**", inline=False)
-    embed.add_field(name="🌐 JOIN SERVER:", value=f"[**CLICK HERE**]({raid_data['server_link']})", inline=False)
-    if raid_data.get("voice_channel_id"):
-        embed.add_field(name="🔊 VOICE LOBBY:", value=f"<#{raid_data['voice_channel_id']}>", inline=False)
-    embed.add_field(name="🔢 RAID #:", value=str(raid_data["raid_id"]), inline=True)
-    embed.add_field(name="⏱ ELAPSED TIME:", value=f"🟢 {timer_str}", inline=True)
-    embed.add_field(name="🔥 HEAT LEVEL:", value=f"{heat_score}/100\n{heat_bar}", inline=False)
+    voice_str = f"<#{raid_data['voice_channel_id']}>" if raid_data.get("voice_channel_id") else "*None*"
+    embed.add_field(
+        name="🔗 Quick Connect Links",
+        value=f"🌐 **Roblox Server:** [**Join Server Direct**]({raid_data['server_link']})\n🔊 **Voice Channel:** {voice_str}",
+        inline=False
+    )
+
+    embed.add_field(
+        name=f"📊 Response Readiness ({total_count} Joined)",
+        value=heat_bar,
+        inline=False
+    )
 
     for squad_name, members in squad_groups.items():
-        m_list = "\n".join([f"- {m}" for m in members]) if members else "*Empty*"
-        embed.add_field(name=f"{squad_name} ({len(members)}):", value=m_list, inline=True)
+        m_list = "\n".join([f"• {m}" for m in members]) if members else "*No responders*"
+        embed.add_field(name=f"{squad_name} (`{len(members)}`)", value=m_list, inline=True)
 
-    embed.set_footer(text=f"Operation Hosted by {raid_data['host'].display_name} | ⚠️ ASSEMBLE IMMEDIATELY!")
+    host_avatar = raid_data['host'].display_avatar.url if raid_data['host'].display_avatar else None
+    embed.set_footer(
+        text=f"Raid #{raid_data['raid_id']} • Commander: {raid_data['host'].display_name}",
+        icon_url=host_avatar
+    )
     return embed
 
 
@@ -197,35 +212,35 @@ def build_line_check_embed() -> discord.Embed:
     col1 = []
     for line_num in range(1, 51):
         uid = active_line_check["lines"].get(line_num)
-        if uid:
-            col1.append(f"`#{line_num:02d}` - <@{uid}>")
-        else:
-            col1.append(f"`#{line_num:02d}` - *Empty*")
+        user_str = f"<@{uid}>" if uid else "*Empty*"
+        col1.append(f"`#{line_num:02d}` {user_str}")
 
     col2 = []
     for line_num in range(51, 101):
         uid = active_line_check["lines"].get(line_num)
-        if uid:
-            col2.append(f"`#{line_num:02d}` - <@{uid}>")
-        else:
-            col2.append(f"`#{line_num:02d}` - *Empty*")
+        user_str = f"<@{uid}>" if uid else "*Empty*"
+        col2.append(f"`#{line_num:02d}` {user_str}")
 
     embed = discord.Embed(
-        title="📋 RAID LINE CHECK (Lines 1-100)",
+        title="📋 CLAN RAID LINEUP CHECK",
         description=(
-            f"👀 **[Click Here to View List]({LINE_LIST_LINK})**\n"
-            f"✏️ **[Click Here to Type Your Lines]({LINE_INPUT_LINK})**\n\n"
-            f"**How to claim/change your spot:**\n"
-            f"Go to [Raid lines]({LINE_INPUT_LINK}) and type `q(number)` or `line (number)` (e.g. `q5` or `line 12`).\n"
-            f"Need to leave? Type `/removeoffline` anywhere to remove yourself!"
+            f"### 📍 Queue Management (1–100)\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👀 **[View Lineup Channel]({LINE_LIST_LINK})**\n"
+            f"✍️ **[Claim Line Spot]({LINE_INPUT_LINK})**\n\n"
+            f"**How to claim a spot:**\n"
+            f"Type `q(number)` or `line (number)` in <#{LINE_INPUT_CHANNEL_ID}> (e.g., `q12` or `line 5`).\n"
+            f"Type `/removeoffline` if you need to step out.\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
         ),
         color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
     )
 
-    embed.add_field(name="Lines 1–50", value="\n".join(col1), inline=True)
-    embed.add_field(name="Lines 51–100", value="\n".join(col2), inline=True)
+    embed.add_field(name="────────── Lines 1–50 ──────────", value="\n".join(col1), inline=True)
+    embed.add_field(name="────────── Lines 51–100 ──────────", value="\n".join(col2), inline=True)
 
-    embed.set_footer(text=f"Total Claimed: {total_filled}/100 | Status: {'🟢 ACTIVE' if active_line_check['active'] else '⏹️ ENDED'}")
+    status_str = "🟢 **OPEN & ACTIVE**" if active_line_check["active"] else "⏹️ **CLOSED**"
+    embed.set_footer(text=f"Total Claimed: {total_filled}/100 • Queue Status: {status_str}")
     return embed
 
 
@@ -430,7 +445,6 @@ class RallyBot(commands.Bot):
                     except Exception:
                         pass
             else:
-                # Auto-delete invalid/chat messages in line input channel
                 try:
                     await message.delete()
                 except Exception:
@@ -522,6 +536,60 @@ def check_raid_list_permissions():
     return app_commands.check(predicate)
 
 
+@bot.tree.command(name="verify", description="Link and verify your Roblox account (Checks account age for security)")
+@app_commands.describe(username="Your exact Roblox username")
+async def verify(interaction: discord.Interaction, username: str):
+    await interaction.response.defer(ephemeral=True)
+
+    async with aiohttp.ClientSession() as session:
+        payload = {"usernames": [username], "excludeBannedUsers": True}
+        async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
+            if resp.status != 200:
+                await interaction.followup.send("❌ Failed to reach Roblox API.", ephemeral=True)
+                return
+            data = await resp.json()
+            users = data.get("data", [])
+            if not users:
+                await interaction.followup.send(f"❌ Roblox user **{username}** not found.", ephemeral=True)
+                return
+            
+            user_id = users[0]["id"]
+            name = users[0]["name"]
+            display_name = users[0]["displayName"]
+
+        async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as u_resp:
+            if u_resp.status != 200:
+                await interaction.followup.send("❌ Could not fetch Roblox account details.", ephemeral=True)
+                return
+            u_data = await u_resp.json()
+            created_raw = u_data.get("created")
+            if not created_raw:
+                await interaction.followup.send("❌ Error parsing account creation date.", ephemeral=True)
+                return
+
+            dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+            account_age_days = (datetime.datetime.now(datetime.timezone.utc) - dt).days
+
+        verified_users[interaction.user.id] = {
+            "roblox_name": name,
+            "roblox_id": user_id
+        }
+        save_data()
+
+        if account_age_days < 30:
+            staff_channel = interaction.guild.get_channel(STAFF_CHANNEL_ID)
+            if staff_channel:
+                alert_embed = discord.Embed(
+                    title="⚠️ SUSPICIOUS VERIFICATION (NEW ACCOUNT)",
+                    description=f"Member <@{interaction.user.id}> verified with Roblox account **{name}** (`{user_id}`).",
+                    color=discord.Color.yellow()
+                )
+                alert_embed.add_field(name="📅 Account Age", value=f"{account_age_days} days old (Created: {dt.strftime('%Y-%m-%d')})", inline=False)
+                await staff_channel.send(embed=alert_embed)
+
+        await interaction.followup.send(f"✅ Successfully verified as **{name}** (@{display_name})! Account Age: `{account_age_days}` days.", ephemeral=True)
+
+
 @bot.tree.command(name="checklines", description="Start a 1-100 line check queue (Authorized roles only)")
 @check_raid_list_permissions()
 async def checklines(interaction: discord.Interaction):
@@ -532,7 +600,6 @@ async def checklines(interaction: discord.Interaction):
         await interaction.followup.send("❌ Raid list channel not found.", ephemeral=True)
         return
 
-    # Delete old message if it exists
     if active_line_check["message_id"]:
         try:
             old_msg = await list_channel.fetch_message(active_line_check["message_id"])
@@ -933,11 +1000,14 @@ async def myraids(interaction: discord.Interaction):
     xp = user_xp.get(user_id, 0)
     streak = user_streaks.get(user_id, 0)
     is_loa = " (On Leave of Absence)" if user_id in loa_records else ""
+    verified_info = verified_users.get(user_id)
+    v_text = f"Verified as **{verified_info['roblox_name']}**" if verified_info else "Not Verified (`/verify`)"
 
     embed = discord.Embed(
         title=f"👤 Raid Profile: {interaction.user.display_name}",
         color=discord.Color.purple(),
     )
+    embed.add_field(name="🔗 Roblox Status:", value=v_text, inline=False)
     embed.add_field(name="🛡️ Raids Joined:", value=str(joined), inline=True)
     embed.add_field(name="👑 Raids Hosted:", value=str(hosted), inline=True)
     embed.add_field(name="🔥 Raid Attendance Streak:", value=f"{streak} Raids in a row{is_loa}", inline=True)
