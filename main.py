@@ -24,6 +24,10 @@ LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
 LINE_LIST_CHANNEL_ID = 1562111061551878215  # Channel where the 1-100 list Embed is posted
 LINE_INPUT_CHANNEL_ID = 1561357393370153067  # Channel where users type q(number) or line(number)
 
+# Direct Channel Links
+LINE_LIST_LINK = "https://discord.com/channels/1561357391574868051/1562111061551878215"
+LINE_INPUT_LINK = "https://discord.com/channels/1561357391574868051/1561357393370153067"
+
 # Absolute path targeting the Railway Volume at /app/data to preserve past history
 DATA_FILE = "/app/data/bot_data.json"
 
@@ -139,35 +143,42 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     return embed
 
 
-def build_line_check_embeds() -> list[discord.Embed]:
+def build_line_check_embed() -> discord.Embed:
+    """Generates a SINGLE clean embed with 2 columns (1-50 and 51-100)."""
     total_filled = len(active_line_check["lines"])
-    embeds = []
-    ranges = [(1, 25), (26, 50), (51, 75), (76, 100)]
     
-    for idx, (start, end) in enumerate(ranges):
-        embed = discord.Embed(
-            title=f"📋 RAID LINE CHECK (Lines {start}-{end})" if idx == 0 else f"📋 Lines {start}-{end}",
-            description=f"Type `q(number)` or `line (number)` in <#{LINE_INPUT_CHANNEL_ID}> to claim a line!" if idx == 0 else None,
-            color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
-        )
-        
-        lines_text = []
-        for line_num in range(start, end + 1):
-            uid = active_line_check["lines"].get(line_num)
-            if uid:
-                lines_text.append(f"`#{line_num:02d}` - <@{uid}>")
-            else:
-                lines_text.append(f"`#{line_num:02d}` - *Empty*")
-                
-        embed.add_field(name="Lines Overview", value="\n".join(lines_text[:13]), inline=True)
-        embed.add_field(name="\u200b", value="\n".join(lines_text[13:]), inline=True)
-        
-        if idx == 0:
-            embed.set_footer(text=f"Total Claimed: {total_filled}/100 | Status: {'🟢 ACTIVE' if active_line_check['active'] else '⏹️ ENDED'}")
-        
-        embeds.append(embed)
-        
-    return embeds
+    col1 = []
+    for line_num in range(1, 51):
+        uid = active_line_check["lines"].get(line_num)
+        if uid:
+            col1.append(f"`#{line_num:02d}` - <@{uid}>")
+        else:
+            col1.append(f"`#{line_num:02d}` - *Empty*")
+
+    col2 = []
+    for line_num in range(51, 101):
+        uid = active_line_check["lines"].get(line_num)
+        if uid:
+            col2.append(f"`#{line_num:02d}` - <@{uid}>")
+        else:
+            col2.append(f"`#{line_num:02d}` - *Empty*")
+
+    embed = discord.Embed(
+        title="📋 RAID LINE CHECK (Lines 1-100)",
+        description=(
+            f"👀 **[Click Here to View List]({LINE_LIST_LINK})**\n"
+            f"✏️ **[Click Here to Type Your Lines]({LINE_INPUT_LINK})**\n\n"
+            f"**How to claim/change your spot:**\n"
+            f"Go to [Raid lines]({LINE_INPUT_LINK}) and type `q(number)` or `line (number)` (e.g. `q5` or `line 12`)."
+        ),
+        color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
+    )
+
+    embed.add_field(name="Lines 1–50", value="\n".join(col1), inline=True)
+    embed.add_field(name="Lines 51–100", value="\n".join(col2), inline=True)
+
+    embed.set_footer(text=f"Total Claimed: {total_filled}/100 | Status: {'🟢 ACTIVE' if active_line_check['active'] else '⏹️ ENDED'}")
+    return embed
 
 
 async def update_raid_timer(guild: discord.Guild, message: discord.Message, raid_id: int):
@@ -187,7 +198,7 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
     status_channel = guild.get_channel(STATUS_CHANNEL_ID)
     if status_channel:
         try:
-            async for msg in status_channel.history(limit=3):
+            async for msg in status_channel.history(limit=5):
                 if msg.author == guild.me:
                     await msg.delete()
             
@@ -216,6 +227,20 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                     color=discord.Color.dark_gray()
                 )
                 await status_channel.send(embed=status_embed)
+
+            # Post updated Line Check guide in status channel if line check is active
+            if active_line_check["active"]:
+                line_guide_embed = discord.Embed(
+                    title="📋 LINE CHECK IS CURRENTLY OPEN!",
+                    description=(
+                        f"**1️⃣ View List:** [Raid list]({LINE_LIST_LINK})\n"
+                        f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})\n\n"
+                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!"
+                    ),
+                    color=discord.Color.gold()
+                )
+                await status_channel.send(embed=line_guide_embed)
+
         except Exception as e:
             print(f"Could not update status channel: {e}")
 
@@ -329,14 +354,23 @@ class RallyBot(commands.Bot):
                     except Exception:
                         pass
 
-                    active_line_check["lines"][line_number] = message.author.id
+                    author_id = message.author.id
 
+                    # 1. Remove user from any previous spot held
+                    previous_spots = [line for line, uid in active_line_check["lines"].items() if uid == author_id]
+                    for spot in previous_spots:
+                        del active_line_check["lines"][spot]
+
+                    # 2. Overwrite the target spot with new user
+                    active_line_check["lines"][line_number] = author_id
+
+                    # 3. Update single embed list in channel 1562111061551878215
                     list_channel = self.get_channel(LINE_LIST_CHANNEL_ID)
                     if list_channel and active_line_check["message_id"]:
                         try:
                             msg = await list_channel.fetch_message(active_line_check["message_id"])
-                            embeds = build_line_check_embeds()
-                            await msg.edit(embeds=embeds)
+                            embed = build_line_check_embed()
+                            await msg.edit(embed=embed)
                         except Exception as e:
                             print(f"Error updating line list embed: {e}")
                 else:
@@ -426,9 +460,13 @@ async def checklines(interaction: discord.Interaction):
     active_line_check["active"] = True
     active_line_check["lines"] = {}
 
-    embeds = build_line_check_embeds()
-    msg = await list_channel.send(content="@everyone 🚨 **RAID LINE CHECK IS NOW OPEN!**", embeds=embeds)
+    embed = build_line_check_embed()
+    # Sent without pinging @everyone
+    msg = await list_channel.send(content="🚨 **RAID LINE CHECK IS NOW OPEN!**", embed=embed)
     active_line_check["message_id"] = msg.id
+
+    # Update status channel with guidance links
+    await update_status_channels(interaction.guild, active=active_raids.get(interaction.guild_id, {}).get("active", False))
 
     await interaction.followup.send(f"✅ Line check successfully launched in <#{LINE_LIST_CHANNEL_ID}>!", ephemeral=True)
 
@@ -448,10 +486,12 @@ async def checklistend(interaction: discord.Interaction):
     if list_channel and active_line_check["message_id"]:
         try:
             msg = await list_channel.fetch_message(active_line_check["message_id"])
-            embeds = build_line_check_embeds()
-            await msg.edit(content="⏹️ **RAID LINE CHECK IS NOW CLOSED**", embeds=embeds)
+            embed = build_line_check_embed()
+            await msg.edit(content="⏹️ **RAID LINE CHECK IS NOW CLOSED**", embed=embed)
         except Exception as e:
             print(f"Could not close line check message: {e}")
+
+    await update_status_channels(interaction.guild, active=active_raids.get(interaction.guild_id, {}).get("active", False))
 
     await interaction.followup.send("✅ Line check closed successfully!", ephemeral=True)
 
