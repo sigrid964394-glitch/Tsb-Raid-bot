@@ -169,7 +169,8 @@ def build_line_check_embed() -> discord.Embed:
             f"👀 **[Click Here to View List]({LINE_LIST_LINK})**\n"
             f"✏️ **[Click Here to Type Your Lines]({LINE_INPUT_LINK})**\n\n"
             f"**How to claim/change your spot:**\n"
-            f"Go to [Raid lines]({LINE_INPUT_LINK}) and type `q(number)` or `line (number)` (e.g. `q5` or `line 12`)."
+            f"Go to [Raid lines]({LINE_INPUT_LINK}) and type `q(number)` or `line (number)` (e.g. `q5` or `line 12`).\n"
+            f"Need to leave? Type `/removeoffline` anywhere to remove yourself!"
         ),
         color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
     )
@@ -228,14 +229,14 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 )
                 await status_channel.send(embed=status_embed)
 
-            # Post updated Line Check guide in status channel if line check is active
             if active_line_check["active"]:
                 line_guide_embed = discord.Embed(
                     title="📋 LINE CHECK IS CURRENTLY OPEN!",
                     description=(
                         f"**1️⃣ View List:** [Raid list]({LINE_LIST_LINK})\n"
                         f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})\n\n"
-                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!"
+                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!\n"
+                        f"**To leave the line:** Use `/removeoffline` to remove yourself if you have to go."
                     ),
                     color=discord.Color.gold()
                 )
@@ -356,15 +357,12 @@ class RallyBot(commands.Bot):
 
                     author_id = message.author.id
 
-                    # 1. Remove user from any previous spot held
                     previous_spots = [line for line, uid in active_line_check["lines"].items() if uid == author_id]
                     for spot in previous_spots:
                         del active_line_check["lines"][spot]
 
-                    # 2. Overwrite the target spot with new user
                     active_line_check["lines"][line_number] = author_id
 
-                    # 3. Update single embed list in channel 1562111061551878215
                     list_channel = self.get_channel(LINE_LIST_CHANNEL_ID)
                     if list_channel and active_line_check["message_id"]:
                         try:
@@ -461,11 +459,9 @@ async def checklines(interaction: discord.Interaction):
     active_line_check["lines"] = {}
 
     embed = build_line_check_embed()
-    # Sent without pinging @everyone
     msg = await list_channel.send(content="🚨 **RAID LINE CHECK IS NOW OPEN!**", embed=embed)
     active_line_check["message_id"] = msg.id
 
-    # Update status channel with guidance links
     await update_status_channels(interaction.guild, active=active_raids.get(interaction.guild_id, {}).get("active", False))
 
     await interaction.followup.send(f"✅ Line check successfully launched in <#{LINE_LIST_CHANNEL_ID}>!", ephemeral=True)
@@ -494,6 +490,36 @@ async def checklistend(interaction: discord.Interaction):
     await update_status_channels(interaction.guild, active=active_raids.get(interaction.guild_id, {}).get("active", False))
 
     await interaction.followup.send("✅ Line check closed successfully!", ephemeral=True)
+
+
+@bot.tree.command(name="removeoffline", description="Remove yourself from the current raid line check")
+async def removeoffline(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+
+    if not active_line_check["active"]:
+        await interaction.followup.send("❌ No line check is currently active.", ephemeral=True)
+        return
+
+    author_id = interaction.user.id
+    user_spots = [line for line, uid in active_line_check["lines"].items() if uid == author_id]
+
+    if not user_spots:
+        await interaction.followup.send("❌ You are not currently holding any spot on the line check list.", ephemeral=True)
+        return
+
+    for spot in user_spots:
+        del active_line_check["lines"][spot]
+
+    list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
+    if list_channel and active_line_check["message_id"]:
+        try:
+            msg = await list_channel.fetch_message(active_line_check["message_id"])
+            embed = build_line_check_embed()
+            await msg.edit(embed=embed)
+        except Exception as e:
+            print(f"Error updating line list embed: {e}")
+
+    await interaction.followup.send("✅ You have been successfully removed from the line check list!", ephemeral=True)
 
 
 @bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing The Strongest Battlegrounds with Join Link")
