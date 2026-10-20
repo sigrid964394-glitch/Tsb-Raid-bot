@@ -396,13 +396,10 @@ class RallyBot(commands.Bot):
             return
 
         if message.channel.id == LINE_INPUT_CHANNEL_ID:
-            if not active_line_check["active"]:
-                return
-
             text = message.content.strip().lower()
             match = re.match(r"^(?:q|line)\s*(\d+)$", text)
             
-            if match:
+            if active_line_check["active"] and match:
                 line_number = int(match.group(1))
                 if 1 <= line_number <= 100:
                     try:
@@ -428,9 +425,16 @@ class RallyBot(commands.Bot):
                             print(f"Error updating line list embed: {e}")
                 else:
                     try:
+                        await message.delete()
                         await message.author.send("❌ Line numbers must be between 1 and 100.")
                     except Exception:
                         pass
+            else:
+                # Auto-delete invalid/chat messages in line input channel
+                try:
+                    await message.delete()
+                except Exception:
+                    pass
 
         await self.process_commands(message)
 
@@ -464,7 +468,6 @@ class RallyBot(commands.Bot):
                                 watchlist[username]["last_status"] = "TSB"
                                 save_data()
 
-                                # Route watchlist alert to staff channel (1561414296100016278)
                                 staff_channel = self.get_channel(STAFF_CHANNEL_ID)
                                 if staff_channel:
                                     avatar_url = await get_user_avatar_url(session, user_id)
@@ -478,7 +481,6 @@ class RallyBot(commands.Bot):
                                     if avatar_url:
                                         alert_embed.set_thumbnail(url=avatar_url)
 
-                                    # Check fallback scanner if Job ID is missing
                                     if not job_id and place_id:
                                         job_id = await scan_public_servers_for_player(session, place_id, user_id)
 
@@ -488,7 +490,6 @@ class RallyBot(commands.Bot):
                                         alert_embed.add_field(name="🌐 Direct Server Join", value=f"[**CLICK HERE TO JOIN TARGET**]({join_url})", inline=False)
                                         view = WatchlistActionView(join_url=join_url)
 
-                                    # Ping role 1482785026604269866 at most once every 5 hours
                                     now = datetime.datetime.now(datetime.timezone.utc)
                                     should_ping = False
                                     if last_watchlist_ping_timestamp is None or (now - last_watchlist_ping_timestamp).total_seconds() >= 18000:
@@ -531,6 +532,14 @@ async def checklines(interaction: discord.Interaction):
         await interaction.followup.send("❌ Raid list channel not found.", ephemeral=True)
         return
 
+    # Delete old message if it exists
+    if active_line_check["message_id"]:
+        try:
+            old_msg = await list_channel.fetch_message(active_line_check["message_id"])
+            await old_msg.delete()
+        except Exception:
+            pass
+
     active_line_check["active"] = True
     active_line_check["lines"] = {}
 
@@ -558,14 +567,14 @@ async def checklistend(interaction: discord.Interaction):
     if list_channel and active_line_check["message_id"]:
         try:
             msg = await list_channel.fetch_message(active_line_check["message_id"])
-            embed = build_line_check_embed()
-            await msg.edit(content="⏹️ **RAID LINE CHECK IS NOW CLOSED**", embed=embed)
+            await msg.delete()
+            active_line_check["message_id"] = None
         except Exception as e:
-            print(f"Could not close line check message: {e}")
+            print(f"Could not delete line check message: {e}")
 
     await update_status_channels(interaction.guild, active=active_raids.get(interaction.guild_id, {}).get("active", False))
 
-    await interaction.followup.send("✅ Line check closed successfully!", ephemeral=True)
+    await interaction.followup.send("✅ Line check closed and deleted successfully!", ephemeral=True)
 
 
 @bot.tree.command(name="setline", description="Admin override: Assign a member directly to a line number")
@@ -725,6 +734,20 @@ async def loaremove(interaction: discord.Interaction):
         await interaction.followup.send("❌ You do not have an active Leave of Absence logged.", ephemeral=True)
 
 
+@bot.tree.command(name="loalist", description="View all clan members currently on Leave of Absence (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+async def loalist(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+
+    if not loa_records:
+        await interaction.followup.send("No members are currently on Leave of Absence.", ephemeral=True)
+        return
+
+    txt = "\n".join([f"- <@{uid}>: Reason: *{data['reason']}* (Since `{data['start']}`)" for uid, data in loa_records.items()])
+    embed = discord.Embed(title="🛡️ Active Leaves of Absence", description=txt, color=discord.Color.purple())
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
 @bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing The Strongest Battlegrounds with Join Link & Avatar")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(username="Roblox username to check")
@@ -747,7 +770,6 @@ async def snipe(interaction: discord.Interaction, username: str):
             display_name = users[0]["displayName"]
             name = users[0]["name"]
 
-        # Fetch Roblox account creation details
         created_str = "Unknown"
         account_age_days = "Unknown"
         async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as u_resp:
@@ -799,7 +821,6 @@ async def snipe(interaction: discord.Interaction, username: str):
                 
                 embed.description = f"Status: **In Game 🎮**\n📍 **Location:** {game_name}\n🆔 **Place ID:** `{place_id}`"
                 
-                # Public server scanner fallback if Job ID is hidden
                 if not job_id and place_id:
                     job_id = await scan_public_servers_for_player(session, place_id, user_id)
 
