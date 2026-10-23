@@ -8,11 +8,11 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands, tasks
 
-# Securely load the token (or paste it directly if running locally)
-TOKEN = os.getenv("TOKEN", "MTU2MTM3MTE2MjA3MDQ4Mjk1NQ.GGwtdh.duS_IpfEunZ7I6VBsduaijjUCXVrFz6qzPNNSo")
+# Bezpečné načtení tokenu z prostředí hostingu
+TOKEN = os.getenv("TOKEN")
 
 if not TOKEN:
-    print("CRITICAL ERROR: No TOKEN found!")
+    print("CRITICAL ERROR: No TOKEN found in environment variables!")
     exit(1)
 
 # Channel IDs specified by configuration
