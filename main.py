@@ -8,11 +8,11 @@ import discord
 from discord import app_commands, ui
 from discord.ext import commands, tasks
 
-# Securely load the token from environment variables
-TOKEN = os.getenv("TOKEN")
+# Securely load the token (or paste it directly if running locally)
+TOKEN = os.getenv("TOKEN", "MTU2MTM3MTE2MjA3MDQ4Mjk1NQ.GGwtdh.duS_IpfEunZ7I6VBsduaijjUCXVrFz6qzPNNSo")
 
 if not TOKEN:
-    print("CRITICAL ERROR: No TOKEN environment variable found!")
+    print("CRITICAL ERROR: No TOKEN found!")
     exit(1)
 
 # Channel IDs specified by configuration
@@ -21,7 +21,7 @@ ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
 LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
 STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist & alt alerts
 
-# Role ID to ping for watchlist alerts every 5 hours
+# Role ID to ping for watchlist alerts
 WATCHLIST_PING_ROLE_ID = 1482785026604269866
 
 # Line Check / Queue Channel IDs
@@ -32,8 +32,8 @@ LINE_INPUT_CHANNEL_ID = 1561357393370153067  # Channel where users type q(number
 LINE_LIST_LINK = "https://discord.com/channels/1561357391574868051/1562111061551878215"
 LINE_INPUT_LINK = "https://discord.com/channels/1561357391574868051/1561357393370153067"
 
-# Absolute path targeting the Railway Volume at /app/data to preserve past history
-DATA_FILE = "/app/data/bot_data.json"
+# Path targeting local JSON storage
+DATA_FILE = "bot_data.json"
 
 # Global states
 active_raids = {}
@@ -42,13 +42,12 @@ user_xp = {}
 user_joined_counts = {}
 user_streaks = {}  # user_id -> int
 host_counts = {}
-watchlist = {}  # roblox_username -> {"user_id": int, "last_status": str}
+watchlist = {}  # roblox_username -> {"user_id": int, "last_status": str, "last_spotted": str}
 loa_records = {}  # user_id -> {"reason": str, "start": str}
 verified_users = {}  # discord_user_id -> {"roblox_name": str, "roblox_id": int}
 total_raids_history = 0
 announcement_message_ids = {}  # guild_id -> message object
 last_raid_timestamp = {}  # guild_id -> datetime
-last_watchlist_ping_timestamp = None  # Tracks 5-hour rate limit for watchlist role pings
 
 # Line Check Global State
 active_line_check = {
@@ -76,17 +75,13 @@ def load_data():
                 watchlist = data.get("watchlist", {})
                 loa_records = {int(k): v for k, v in data.get("loa_records", {}).items()}
                 verified_users = {int(k): v for k, v in data.get("verified_users", {}).items()}
-                print("✅ Successfully loaded past persistent bot data!")
+                print("✅ Successfully loaded persistent bot data!")
         except Exception as e:
             print(f"Notice: Could not load data file due to: {e}")
 
 
 def save_data():
     try:
-        dirname = os.path.dirname(DATA_FILE)
-        if dirname and not os.path.exists(dirname):
-            os.makedirs(dirname, exist_ok=True)
-            
         data = {
             "subscribers": list(notification_subscribers),
             "user_xp": user_xp,
@@ -104,7 +99,7 @@ def save_data():
         print(f"Error saving data: {e}")
 
 
-# Load stored history safely on startup
+# Load stored history on startup
 load_data()
 
 
@@ -112,7 +107,7 @@ async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> s
     """Fetches official Roblox user headshot thumbnail."""
     url = f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png&isCircular=false"
     try:
-        async with session.get(url) as resp:
+        async with session.get(url, timeout=5) as resp:
             if resp.status == 200:
                 data = await resp.json()
                 data_list = data.get("data", [])
@@ -129,7 +124,7 @@ async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_i
     for _ in range(3):
         url = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100&cursor={cursor}"
         try:
-            async with session.get(url) as resp:
+            async with session.get(url, timeout=5) as resp:
                 if resp.status != 200:
                     break
                 data = await resp.json()
@@ -373,7 +368,7 @@ class RaidButtons(ui.View):
 class WatchlistActionView(ui.View):
     def __init__(self, join_url: str):
         super().__init__(timeout=None)
-        self.add_item(ui.Button(label="🌐 Join Target Server", url=join_url, style=discord.ButtonStyle.link))
+        self.add_item(ui.Button(label="JOIN TARGET (RoPro)", url=join_url, emoji="⚡", style=discord.ButtonStyle.link))
 
 
 class RallyBot(commands.Bot):
@@ -452,9 +447,8 @@ class RallyBot(commands.Bot):
 
         await self.process_commands(message)
 
-    @tasks.loop(seconds=60)
+    @tasks.loop(seconds=30)
     async def watchlist_loop(self):
-        global last_watchlist_ping_timestamp
         if not watchlist:
             return
 
@@ -464,58 +458,66 @@ class RallyBot(commands.Bot):
                 if not user_id:
                     continue
 
-                presence_payload = {"userIds": [user_id]}
-                async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as resp:
-                    if resp.status == 200:
-                        p_data = await resp.json()
-                        presences = p_data.get("userPresences", [])
-                        if presences:
-                            presence = presences[0]
-                            u_type = presence.get("userPresenceType")
-                            game_name = presence.get("lastLocation", "")
-                            place_id = presence.get("placeId")
-                            job_id = presence.get("gameId")
+                try:
+                    presence_payload = {"userIds": [user_id]}
+                    async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload, timeout=5) as resp:
+                        if resp.status == 200:
+                            p_data = await resp.json()
+                            presences = p_data.get("userPresences", [])
+                            if presences:
+                                presence = presences[0]
+                                u_type = presence.get("userPresenceType")
+                                game_name = presence.get("lastLocation", "")
+                                place_id = presence.get("placeId")
+                                job_id = presence.get("gameId")
 
-                            is_tsb = u_type == 2 and (place_id == 10449761463 or "battlegrounds" in game_name.lower())
-                            
-                            if is_tsb and data.get("last_status") != "TSB":
-                                watchlist[username]["last_status"] = "TSB"
-                                save_data()
+                                now_unix = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+                                
+                                if u_type != 0:
+                                    watchlist[username]["last_spotted"] = f"<t:{now_unix}:R>"
 
-                                staff_channel = self.get_channel(STAFF_CHANNEL_ID)
-                                if staff_channel:
-                                    avatar_url = await get_user_avatar_url(session, user_id)
+                                is_tsb = u_type == 2 and (place_id == 10449761463 or "battlegrounds" in game_name.lower())
+                                
+                                if is_tsb:
+                                    if data.get("last_status") != "TSB":
+                                        watchlist[username]["last_status"] = "TSB"
+                                        save_data()
 
-                                    alert_embed = discord.Embed(
-                                        title="🚨 STAFF WATCHLIST: TARGET DETECTED IN TSB!",
-                                        description=f"Target **{username}** was detected actively playing **The Strongest Battlegrounds**!",
-                                        color=discord.Color.brand_red()
-                                    )
-                                    alert_embed.add_field(name="📍 Location", value=game_name, inline=False)
-                                    if avatar_url:
-                                        alert_embed.set_thumbnail(url=avatar_url)
+                                        staff_channel = self.get_channel(STAFF_CHANNEL_ID)
+                                        if staff_channel:
+                                            avatar_url = await get_user_avatar_url(session, user_id)
 
-                                    if not job_id and place_id:
-                                        job_id = await scan_public_servers_for_player(session, place_id, user_id)
+                                            alert_embed = discord.Embed(
+                                                title="🚨 STAFF WATCHLIST: TARGET DETECTED IN TSB!",
+                                                description=f"Target **{username}** was detected actively playing **The Strongest Battlegrounds**!",
+                                                color=discord.Color.brand_red()
+                                            )
+                                            alert_embed.add_field(name="📍 Location", value=game_name, inline=False)
+                                            alert_embed.add_field(name="🕒 Last Spotted", value=f"<t:{now_unix}:R>", inline=True)
+                                            if avatar_url:
+                                                alert_embed.set_thumbnail(url=avatar_url)
 
-                                    view = None
-                                    if job_id and place_id:
-                                        join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
-                                        alert_embed.add_field(name="🌐 Direct Server Join", value=f"[**CLICK HERE TO JOIN TARGET**]({join_url})", inline=False)
-                                        view = WatchlistActionView(join_url=join_url)
+                                            if not job_id and place_id:
+                                                job_id = await scan_public_servers_for_player(session, place_id, user_id)
 
-                                    now = datetime.datetime.now(datetime.timezone.utc)
-                                    should_ping = False
-                                    if last_watchlist_ping_timestamp is None or (now - last_watchlist_ping_timestamp).total_seconds() >= 18000:
-                                        should_ping = True
-                                        last_watchlist_ping_timestamp = now
+                                            view = None
+                                            if job_id and place_id:
+                                                ropro_join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
+                                                view = WatchlistActionView(join_url=ropro_join_url)
 
-                                    ping_content = f"<@&{WATCHLIST_PING_ROLE_ID}> 🎯 **TARGET SPOTTED!**" if should_ping else "🎯 **TARGET SPOTTED!**"
-
-                                    await staff_channel.send(content=ping_content, embed=alert_embed, view=view)
-                            elif u_type != 2:
-                                watchlist[username]["last_status"] = "OFFLINE"
-                                save_data()
+                                            ping_content = f"<@&{WATCHLIST_PING_ROLE_ID}> 🎯 **TARGET SPOTTED!**"
+                                            if view:
+                                                await staff_channel.send(content=ping_content, embed=alert_embed, view=view)
+                                            else:
+                                                await staff_channel.send(content=ping_content, embed=alert_embed)
+                                else:
+                                    previous_status = data.get("last_status")
+                                    new_status = "ONLINE" if u_type != 0 else "OFFLINE"
+                                    if previous_status != new_status:
+                                        watchlist[username]["last_status"] = new_status
+                                        save_data()
+                except Exception as e:
+                    print(f"Watchlist loop error for {username}: {e}")
 
 
 bot = RallyBot()
@@ -531,7 +533,7 @@ def check_raid_list_permissions():
         if permissions.send_messages:
             return True
         else:
-            await interaction.response.send_message("❌ You do not have permission to run this command (Requires Send Messages permission in <#1562111061551878215>).", ephemeral=True)
+            await interaction.response.send_message("❌ You do not have permission to run this command.", ephemeral=True)
             return False
     return app_commands.check(predicate)
 
@@ -541,53 +543,56 @@ def check_raid_list_permissions():
 async def verify(interaction: discord.Interaction, username: str):
     await interaction.response.defer(ephemeral=True)
 
-    async with aiohttp.ClientSession() as session:
-        payload = {"usernames": [username], "excludeBannedUsers": True}
-        async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
-            if resp.status != 200:
-                await interaction.followup.send("❌ Failed to reach Roblox API.", ephemeral=True)
-                return
-            data = await resp.json()
-            users = data.get("data", [])
-            if not users:
-                await interaction.followup.send(f"❌ Roblox user **{username}** not found.", ephemeral=True)
-                return
-            
-            user_id = users[0]["id"]
-            name = users[0]["name"]
-            display_name = users[0]["displayName"]
+    try:
+        async with aiohttp.ClientSession() as session:
+            payload = {"usernames": [username], "excludeBannedUsers": True}
+            async with session.post("https://users.roblox.com/v1/usernames/users", json=payload, timeout=5) as resp:
+                if resp.status != 200:
+                    await interaction.followup.send("❌ Failed to reach Roblox API.", ephemeral=True)
+                    return
+                data = await resp.json()
+                users = data.get("data", [])
+                if not users:
+                    await interaction.followup.send(f"❌ Roblox user **{username}** not found.", ephemeral=True)
+                    return
+                
+                user_id = users[0]["id"]
+                name = users[0]["name"]
+                display_name = users[0]["displayName"]
 
-        async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as u_resp:
-            if u_resp.status != 200:
-                await interaction.followup.send("❌ Could not fetch Roblox account details.", ephemeral=True)
-                return
-            u_data = await u_resp.json()
-            created_raw = u_data.get("created")
-            if not created_raw:
-                await interaction.followup.send("❌ Error parsing account creation date.", ephemeral=True)
-                return
+            async with session.get(f"https://users.roblox.com/v1/users/{user_id}", timeout=5) as u_resp:
+                if u_resp.status != 200:
+                    await interaction.followup.send("❌ Could not fetch Roblox account details.", ephemeral=True)
+                    return
+                u_data = await u_resp.json()
+                created_raw = u_data.get("created")
+                if not created_raw:
+                    await interaction.followup.send("❌ Error parsing account creation date.", ephemeral=True)
+                    return
 
-            dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-            account_age_days = (datetime.datetime.now(datetime.timezone.utc) - dt).days
+                dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                account_age_days = (datetime.datetime.now(datetime.timezone.utc) - dt).days
 
-        verified_users[interaction.user.id] = {
-            "roblox_name": name,
-            "roblox_id": user_id
-        }
-        save_data()
+            verified_users[interaction.user.id] = {
+                "roblox_name": name,
+                "roblox_id": user_id
+            }
+            save_data()
 
-        if account_age_days < 30:
-            staff_channel = interaction.guild.get_channel(STAFF_CHANNEL_ID)
-            if staff_channel:
-                alert_embed = discord.Embed(
-                    title="⚠️ SUSPICIOUS VERIFICATION (NEW ACCOUNT)",
-                    description=f"Member <@{interaction.user.id}> verified with Roblox account **{name}** (`{user_id}`).",
-                    color=discord.Color.yellow()
-                )
-                alert_embed.add_field(name="📅 Account Age", value=f"{account_age_days} days old (Created: {dt.strftime('%Y-%m-%d')})", inline=False)
-                await staff_channel.send(embed=alert_embed)
+            if account_age_days < 30:
+                staff_channel = interaction.guild.get_channel(STAFF_CHANNEL_ID)
+                if staff_channel:
+                    alert_embed = discord.Embed(
+                        title="⚠️ SUSPICIOUS VERIFICATION (NEW ACCOUNT)",
+                        description=f"Member <@{interaction.user.id}> verified with Roblox account **{name}** (`{user_id}`).",
+                        color=discord.Color.yellow()
+                    )
+                    alert_embed.add_field(name="📅 Account Age", value=f"{account_age_days} days old (Created: {dt.strftime('%Y-%m-%d')})", inline=False)
+                    await staff_channel.send(embed=alert_embed)
 
-        await interaction.followup.send(f"✅ Successfully verified as **{name}** (@{display_name})! Account Age: `{account_age_days}` days.", ephemeral=True)
+            await interaction.followup.send(f"✅ Successfully verified as **{name}** (@{display_name})! Account Age: `{account_age_days}` days.", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ An error occurred while executing `/verify`: `{e}`", ephemeral=True)
 
 
 @bot.tree.command(name="checklines", description="Start a 1-100 line check queue (Authorized roles only)")
@@ -815,118 +820,140 @@ async def loalist(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
-@bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing The Strongest Battlegrounds with Join Link & Avatar")
+@bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing TSB with RoPro join link & Avatar")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(username="Roblox username to check")
 async def snipe(interaction: discord.Interaction, username: str):
     await interaction.response.defer(ephemeral=True)
 
-    async with aiohttp.ClientSession() as session:
-        payload = {"usernames": [username], "excludeBannedUsers": True}
-        async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
-            if resp.status != 200:
-                await interaction.followup.send("❌ Failed to reach Roblox Users API.", ephemeral=True)
-                return
-            data = await resp.json()
-            users = data.get("data", [])
-            if not users:
-                await interaction.followup.send(f"❌ Roblox user **{username}** not found.", ephemeral=True)
-                return
-            
-            user_id = users[0]["id"]
-            display_name = users[0]["displayName"]
-            name = users[0]["name"]
-
-        created_str = "Unknown"
-        account_age_days = "Unknown"
-        async with session.get(f"https://users.roblox.com/v1/users/{user_id}") as u_resp:
-            if u_resp.status == 200:
-                u_data = await u_resp.json()
-                created_raw = u_data.get("created")
-                if created_raw:
-                    dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
-                    created_str = dt.strftime("%Y-%m-%d")
-                    account_age_days = (datetime.datetime.now(datetime.timezone.utc) - dt).days
-
-        avatar_url = await get_user_avatar_url(session, user_id)
-
-        presence_payload = {"userIds": [user_id]}
-        async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload) as p_resp:
-            if p_resp.status != 200:
-                await interaction.followup.send("❌ Failed to reach Roblox Presence API.", ephemeral=True)
-                return
-            p_data = await p_resp.json()
-            presences = p_data.get("userPresences", [])
-            if not presences:
-                await interaction.followup.send(f"❌ User **{name}** has a hidden status or is offline.", ephemeral=True)
-                return
-            
-            presence = presences[0]
-            user_presence_type = presence.get("userPresenceType")
-            game_name = presence.get("lastLocation", "Unknown")
-            place_id = presence.get("placeId")
-            job_id = presence.get("gameId")
-
-            embed = discord.Embed(
-                title=f"🎯 Precise Snipe: {name} (@{display_name})",
-                color=discord.Color.orange()
-            )
-
-            if avatar_url:
-                embed.set_thumbnail(url=avatar_url)
-
-            embed.add_field(name="📅 Created:", value=f"{created_str} (`{account_age_days}` days old)", inline=True)
-
-            if user_presence_type == 0:
-                embed.description = "Status: **Offline 💤**"
-                embed.color = discord.Color.dark_gray()
-            elif user_presence_type == 1:
-                embed.description = "Status: **Online on Website/App 🌐**"
-                embed.color = discord.Color.blue()
-            elif user_presence_type == 2:
-                is_tsb = place_id == 10449761463 or "battlegrounds" in game_name.lower()
+    try:
+        async with aiohttp.ClientSession() as session:
+            payload = {"usernames": [username], "excludeBannedUsers": True}
+            async with session.post("https://users.roblox.com/v1/usernames/users", json=payload, timeout=5) as resp:
+                if resp.status != 200:
+                    await interaction.followup.send("❌ Failed to reach Roblox Users API.", ephemeral=True)
+                    return
+                data = await resp.json()
+                users = data.get("data", [])
+                if not users:
+                    await interaction.followup.send(f"❌ Roblox user **{username}** not found.", ephemeral=True)
+                    return
                 
-                embed.description = f"Status: **In Game 🎮**\n📍 **Location:** {game_name}\n🆔 **Place ID:** `{place_id}`"
+                user_id = users[0]["id"]
+                display_name = users[0]["displayName"]
+                name = users[0]["name"]
+
+            created_str = "Unknown"
+            account_age_days = "Unknown"
+            async with session.get(f"https://users.roblox.com/v1/users/{user_id}", timeout=5) as u_resp:
+                if u_resp.status == 200:
+                    u_data = await u_resp.json()
+                    created_raw = u_data.get("created")
+                    if created_raw:
+                        dt = datetime.datetime.fromisoformat(created_raw.replace("Z", "+00:00"))
+                        created_str = dt.strftime("%Y-%m-%d")
+                        account_age_days = (datetime.datetime.now(datetime.timezone.utc) - dt).days
+
+            avatar_url = await get_user_avatar_url(session, user_id)
+
+            presence_payload = {"userIds": [user_id]}
+            async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload, timeout=5) as p_resp:
+                if p_resp.status != 200:
+                    await interaction.followup.send("❌ Failed to reach Roblox Presence API.", ephemeral=True)
+                    return
+                p_data = await p_resp.json()
+                presences = p_data.get("userPresences", [])
+                if not presences:
+                    await interaction.followup.send(f"❌ User **{name}** has a hidden status or is offline.", ephemeral=True)
+                    return
                 
-                if not job_id and place_id:
-                    job_id = await scan_public_servers_for_player(session, place_id, user_id)
+                presence = presences[0]
+                user_presence_type = presence.get("userPresenceType")
+                game_name = presence.get("lastLocation", "Unknown")
+                place_id = presence.get("placeId")
+                job_id = presence.get("gameId")
 
-                if job_id:
-                    join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
-                    embed.add_field(name="🚀 DIRECT SERVER JOIN LINK:", value=f"[**CLICK TO JOIN EXACT SERVER**]({join_url})", inline=False)
+                embed = discord.Embed(
+                    title=f"🎯 Precise Snipe: {name} (@{display_name})",
+                    color=discord.Color.orange()
+                )
 
-                if is_tsb:
-                    embed.color = discord.Color.green()
-                    embed.add_field(name="🚨 TARGET ACQUIRED", value="User is actively playing **The Strongest Battlegrounds**!", inline=False)
+                if avatar_url:
+                    embed.set_thumbnail(url=avatar_url)
+
+                embed.add_field(name="📅 Created:", value=f"{created_str} (`{account_age_days}` days old)", inline=True)
+
+                now_unix = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+                view = None
+
+                if user_presence_type == 0:
+                    embed.description = "Status: **Offline 💤**"
+                    embed.color = discord.Color.dark_gray()
+                    
+                    saved_spotted = watchlist.get(name, {}).get("last_spotted", "Unknown / Not recorded")
+                    embed.add_field(name="🕒 Last Online / Spotted:", value=saved_spotted, inline=False)
                 else:
-                    embed.color = discord.Color.yellow()
-                    embed.add_field(name="⚠️ Different Game", value="User is playing a Roblox game, but it is NOT The Strongest Battlegrounds.", inline=False)
-            elif user_presence_type == 3:
-                embed.description = "Status: **In Roblox Studio 🛠️**"
+                    if name in watchlist:
+                        watchlist[name]["last_spotted"] = f"<t:{now_unix}:R>"
+                        save_data()
 
-            await interaction.followup.send(embed=embed, ephemeral=True)
+                    embed.add_field(name="🕒 Last Online / Spotted:", value=f"<t:{now_unix}:R> (Right Now)", inline=False)
+
+                    if user_presence_type == 1:
+                        embed.description = "Status: **Online on Website/App 🌐**"
+                        embed.color = discord.Color.blue()
+                    elif user_presence_type == 2:
+                        is_tsb = place_id == 10449761463 or "battlegrounds" in game_name.lower()
+                        
+                        embed.description = f"Status: **In Game 🎮**\n📍 **Location:** {game_name}\n🆔 **Place ID:** `{place_id}`"
+                        
+                        if not job_id and place_id:
+                            job_id = await scan_public_servers_for_player(session, place_id, user_id)
+
+                        if job_id:
+                            ropro_join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
+                            view = WatchlistActionView(join_url=ropro_join_url)
+
+                        if is_tsb:
+                            embed.color = discord.Color.green()
+                            embed.add_field(name="🚨 TARGET ACQUIRED", value="User is actively playing **The Strongest Battlegrounds**!", inline=False)
+                        else:
+                            embed.color = discord.Color.yellow()
+                            embed.add_field(name="⚠️ Different Game", value="User is playing a Roblox game, but it is NOT The Strongest Battlegrounds.", inline=False)
+                    elif user_presence_type == 3:
+                        embed.description = "Status: **In Roblox Studio 🛠️**"
+
+                if view:
+                    await interaction.followup.send(embed=embed, view=view, ephemeral=True)
+                else:
+                    await interaction.followup.send(embed=embed, ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Roblox API timed out or failed: `{e}`", ephemeral=True)
 
 
 @bot.tree.command(name="watchadd", description="Add a Roblox user to automated target watchlist (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def watchadd(interaction: discord.Interaction, username: str):
     await interaction.response.defer(ephemeral=True)
-    async with aiohttp.ClientSession() as session:
-        payload = {"usernames": [username], "excludeBannedUsers": True}
-        async with session.post("https://users.roblox.com/v1/usernames/users", json=payload) as resp:
-            if resp.status != 200:
-                await interaction.followup.send("❌ Roblox API error.", ephemeral=True)
-                return
-            data = await resp.json()
-            users = data.get("data", [])
-            if not users:
-                await interaction.followup.send(f"❌ Could not find Roblox user **{username}**.", ephemeral=True)
-                return
-            uid = users[0]["id"]
-            name = users[0]["name"]
-            watchlist[name] = {"user_id": uid, "last_status": "OFFLINE"}
-            save_data()
-            await interaction.followup.send(f"✅ Added **{name}** (`{uid}`) to watchlist!", ephemeral=True)
+    try:
+        async with aiohttp.ClientSession() as session:
+            payload = {"usernames": [username], "excludeBannedUsers": True}
+            async with session.post("https://users.roblox.com/v1/usernames/users", json=payload, timeout=5) as resp:
+                if resp.status != 200:
+                    await interaction.followup.send("❌ Roblox API error.", ephemeral=True)
+                    return
+                data = await resp.json()
+                users = data.get("data", [])
+                if not users:
+                    await interaction.followup.send(f"❌ Could not find Roblox user **{username}**.", ephemeral=True)
+                    return
+                uid = users[0]["id"]
+                name = users[0]["name"]
+                watchlist[name] = {"user_id": uid, "last_status": "OFFLINE", "last_spotted": "Never"}
+                save_data()
+                await interaction.followup.send(f"✅ Added **{name}** (`{uid}`) to watchlist!", ephemeral=True)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Error: `{e}`", ephemeral=True)
 
 
 @bot.tree.command(name="watchremove", description="Remove a Roblox user from automated watchlist (Admin only)")
@@ -948,7 +975,8 @@ async def watchlist_cmd(interaction: discord.Interaction):
     if not watchlist:
         await interaction.followup.send("Watchlist is currently empty.", ephemeral=True)
         return
-    txt = "\n".join([f"- **{u}**: Status = `{d['last_status']}`" for u, d in watchlist.items()])
+    
+    txt = "\n".join([f"- **{u}**: Status = `{d['last_status']}` | Last Spotted: {d.get('last_spotted', 'Never')}" for u, d in watchlist.items()])
     embed = discord.Embed(title="🎯 Target Watchlist", description=txt, color=discord.Color.dark_red())
     await interaction.followup.send(embed=embed, ephemeral=True)
 
@@ -1036,7 +1064,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
         return
 
     link = server_link.strip()
-    if not (link.startswith("http://") or link.startswith("https://")):
+    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://")):
         link = "https://" + link
 
     temp_voice = None
