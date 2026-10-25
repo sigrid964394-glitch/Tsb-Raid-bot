@@ -121,7 +121,7 @@ async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> s
 async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_id: int, user_id: int) -> str | None:
     """Public server scanner fallback if user's privacy settings hide Job ID."""
     cursor = ""
-    for _ in range(3):
+    for _ in range(5):
         url = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100&cursor={cursor}"
         try:
             async with session.get(url, timeout=5) as resp:
@@ -863,12 +863,9 @@ async def snipe(interaction: discord.Interaction, username: str):
                     return
                 p_data = await p_resp.json()
                 presences = p_data.get("userPresences", [])
-                if not presences:
-                    await interaction.followup.send(f"❌ User **{name}** has a hidden status or is offline.", ephemeral=True)
-                    return
                 
-                presence = presences[0]
-                user_presence_type = presence.get("userPresenceType")
+                presence = presences[0] if presences else {}
+                user_presence_type = presence.get("userPresenceType", 0)
                 game_name = presence.get("lastLocation", "Unknown")
                 place_id = presence.get("placeId")
                 job_id = presence.get("gameId")
@@ -886,8 +883,19 @@ async def snipe(interaction: discord.Interaction, username: str):
                 now_unix = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
                 view = None
 
+                # POKUD JE UŽIVATEL "OFFLINE" (NEBO MÁ SKRYTÉ SOUKROMÍ), SKENUJEME PUBLIC SERVERY TSB (10449761463)
                 if user_presence_type == 0:
-                    embed.description = "Status: **Offline 💤**"
+                    tsb_place_id = 10449761463
+                    found_job_id = await scan_public_servers_for_player(session, tsb_place_id, user_id)
+                    
+                    if found_job_id:
+                        user_presence_type = 2
+                        place_id = tsb_place_id
+                        job_id = found_job_id
+                        game_name = "The Strongest Battlegrounds (Public Server Scan)"
+
+                if user_presence_type == 0:
+                    embed.description = "Status: **Offline / Hidden Privacy 💤**"
                     embed.color = discord.Color.dark_gray()
                     
                     saved_spotted = watchlist.get(name, {}).get("last_spotted", "Unknown / Not recorded")
@@ -1017,6 +1025,26 @@ async def raidunnotify(interaction: discord.Interaction):
         await interaction.followup.send("❌ You have unsubscribed from raid DM alerts.", ephemeral=True)
     else:
         await interaction.followup.send("❌ You were not subscribed to raid DM alerts.", ephemeral=True)
+
+
+@bot.tree.command(name="raidnotifylist", description="Show all members opted into raid DM alerts (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+async def raidnotifylist(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    if not notification_subscribers:
+        await interaction.followup.send("❌ No members are currently opted into raid DM alerts.", ephemeral=True)
+        return
+    
+    mentions = [f"<@{uid}>" for uid in notification_subscribers]
+    # Rozdělení na bloky, kdyby bylo členů moc
+    txt = "\n".join(mentions)
+    
+    embed = discord.Embed(
+        title=f"🔔 Raid Notification Subscribers ({len(notification_subscribers)})",
+        description=txt,
+        color=discord.Color.blue()
+    )
+    await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 @bot.tree.command(name="myraids", description="Check how many raids you have joined, hosted, XP, and active streak")
