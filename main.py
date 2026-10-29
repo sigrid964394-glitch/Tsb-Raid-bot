@@ -20,6 +20,7 @@ STATUS_CHANNEL_ID = 1561357393370153062  # current-raid-status
 ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
 LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
 STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist & alt alerts
+RAID_LINES_CHANNEL_ID = 1561357393370153067  # Raid lines channel
 
 # Role ID to ping for watchlist alerts
 WATCHLIST_PING_ROLE_ID = 1482785026604269866
@@ -34,6 +35,9 @@ LINE_INPUT_LINK = "https://discord.com/channels/1561357391574868051/156135739337
 
 # Path targeting local JSON storage
 DATA_FILE = "bot_data.json"
+
+# Banner URL for Raid Embeds (Set URL string or None)
+RAID_BANNER_URL = None
 
 # Global states
 active_raids = {}
@@ -144,60 +148,35 @@ async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_i
 def build_raid_embed(raid_data: dict) -> discord.Embed:
     start_time_unix = int(raid_data["start_time"].timestamp())
     
-    responders_dict = raid_data["responders"]
-    total_count = len(responders_dict)
+    responders = raid_data["responders"]
+    if isinstance(responders, dict):
+        responders = list(responders.keys())
 
-    heat_score = min(total_count * 10 + 11, 100)
-    filled_blocks = min(heat_score // 10, 10)
-    empty_blocks = 10 - filled_blocks
-    heat_bar = "🔥 [" + ("█" * filled_blocks) + ("░" * empty_blocks) + f"] **{heat_score}%**"
+    total_count = len(responders)
 
-    squad_groups = {
-        "🌙 Night Raider": [],
-        "☀️ Day Raider": [],
-        "⚡ All Day Raider": []
-    }
-
-    for uid, role_name in responders_dict.items():
-        if role_name in squad_groups:
-            squad_groups[role_name].append(f"<@{uid}>")
-        else:
-            squad_groups["⚡ All Day Raider"].append(f"<@{uid}>")
+    if responders:
+        members_mentions = " ".join([f"<@{uid}>" for uid in responders])
+    else:
+        members_mentions = "*No one joined yet*"
 
     embed = discord.Embed(
-        title="⚔️ OPERATION DEPLOYMENT — COMBAT ACTIVE",
+        title=f"⚔️ RAID — {raid_data['target'].upper()}",
         description=(
-            f"### 🎯 Operation: `{raid_data['operation_name']}`\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
-            f"**Target Clan / Group:** `{raid_data['target']}`\n"
-            f"**Launched:** <t:{start_time_unix}:R> (<t:{start_time_unix}:t>)\n"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            f"👑 **Host:** <@{raid_data['host'].id}>\n"
+            f"🎯 **Target:** {raid_data['target']}\n"
+            f"🔗 **Private server:** {raid_data['server_link']}\n"
+            f"⏰ **When:** <t:{start_time_unix}:R>\n\n"
+            f"Click “**⚔️ Join raid**” to join the server directly!\n\n"
+            f"✅ **Joining ({total_count})**\n"
+            f"{members_mentions}"
         ),
         color=discord.Color.red(),
     )
 
-    voice_str = f"<#{raid_data['voice_channel_id']}>" if raid_data.get("voice_channel_id") else "*None*"
-    embed.add_field(
-        name="🔗 Quick Connect Links",
-        value=f"🌐 **Roblox Server:** [**Join Server Direct**]({raid_data['server_link']})\n🔊 **Voice Channel:** {voice_str}",
-        inline=False
-    )
+    if RAID_BANNER_URL and RAID_BANNER_URL.startswith("http"):
+        embed.set_image(url=RAID_BANNER_URL)
 
-    embed.add_field(
-        name=f"📊 Response Readiness ({total_count} Joined)",
-        value=heat_bar,
-        inline=False
-    )
-
-    for squad_name, members in squad_groups.items():
-        m_list = "\n".join([f"• {m}" for m in members]) if members else "*No responders*"
-        embed.add_field(name=f"{squad_name} (`{len(members)}`)", value=m_list, inline=True)
-
-    host_avatar = raid_data['host'].display_avatar.url if raid_data['host'].display_avatar else None
-    embed.set_footer(
-        text=f"Raid #{raid_data['raid_id']} • Commander: {raid_data['host'].display_name}",
-        icon_url=host_avatar
-    )
+    embed.set_footer(text=f"Raid Department • Raid #{raid_data['raid_id']}")
     return embed
 
 
@@ -305,14 +284,9 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
             print(f"Could not update status channel: {e}")
 
 
-class SquadSelect(ui.Select):
+class SimpleJoinButton(ui.Button):
     def __init__(self):
-        options = [
-            discord.SelectOption(label="Night Raider", emoji="🌙", description="Active during evening operations"),
-            discord.SelectOption(label="Day Raider", emoji="☀️", description="Active during daytime operations"),
-            discord.SelectOption(label="All Day Raider", emoji="⚡", description="Ready for battle anytime"),
-        ]
-        super().__init__(placeholder="Select your Raider Role...", min_values=1, max_values=1, options=options)
+        super().__init__(label="I'm joining", emoji="✅", style=discord.ButtonStyle.success)
 
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -324,31 +298,18 @@ class SquadSelect(ui.Select):
             return
 
         user_id = interaction.user.id
-        squad_map = {
-            "Night Raider": "🌙 Night Raider",
-            "Day Raider": "☀️ Day Raider",
-            "All Day Raider": "⚡ All Day Raider"
-        }
-        chosen_role_name = self.values[0]
-        chosen_squad = squad_map.get(chosen_role_name, "⚡ All Day Raider")
 
-        if user_id in raid_data["responders"] and raid_data["responders"][user_id] == chosen_squad:
-            del raid_data["responders"][user_id]
-            msg = "You left the live response roster."
+        if isinstance(raid_data["responders"], dict):
+            raid_data["responders"] = list(raid_data["responders"].keys())
+
+        if user_id in raid_data["responders"]:
+            raid_data["responders"].remove(user_id)
+            msg = "You left the raid roster."
         else:
-            raid_data["responders"][user_id] = chosen_squad
+            raid_data["responders"].append(user_id)
             user_joined_counts[user_id] = user_joined_counts.get(user_id, 0) + 1
             save_data()
-            msg = f"Joined live response as **{chosen_squad}**!"
-
-            guild = interaction.guild
-            if guild:
-                discord_role = discord.utils.get(guild.roles, name=chosen_role_name)
-                if discord_role and isinstance(interaction.user, discord.Member):
-                    try:
-                        await interaction.user.add_roles(discord_role)
-                    except Exception as e:
-                        print(f"Could not assign role {chosen_role_name}: {e}")
+            msg = "✅ You joined the raid!"
 
         embed = build_raid_embed(raid_data)
         try:
@@ -361,8 +322,8 @@ class SquadSelect(ui.Select):
 class RaidButtons(ui.View):
     def __init__(self, server_url: str):
         super().__init__(timeout=None)
-        self.add_item(ui.Button(label="Join Server", url=server_url, emoji="🌐", style=discord.ButtonStyle.link))
-        self.add_item(SquadSelect())
+        self.add_item(ui.Button(label="Join raid", url=server_url, emoji="⚔️", style=discord.ButtonStyle.link))
+        self.add_item(SimpleJoinButton())
 
 
 class WatchlistActionView(ui.View):
@@ -404,6 +365,57 @@ class RallyBot(commands.Bot):
     async def on_message(self, message: discord.Message):
         if message.author.bot:
             return
+
+        # Automatické ukončení raidu a promazání kanálu při zadání "mass leave" v raid annc kanálu
+        if message.channel.id == ANNOUNCEMENT_CHANNEL_ID and "mass leave" in message.content.lower():
+            guild_id = message.guild.id
+            raid_data = active_raids.get(guild_id)
+            
+            if raid_data and raid_data.get("active"):
+                raid_data["active"] = False
+
+                # Smazání dočasného hlasového kanálu
+                if raid_data.get("voice_channel_id"):
+                    v_chan = message.guild.get_channel(raid_data["voice_channel_id"])
+                    if v_chan:
+                        try:
+                            await v_chan.delete(reason="Mass Leave triggered raid end")
+                        except Exception:
+                            pass
+
+                # Ukončení aktivního checklines
+                if active_line_check["active"]:
+                    active_line_check["active"] = False
+                    list_channel = message.guild.get_channel(LINE_LIST_CHANNEL_ID)
+                    if list_channel and active_line_check["message_id"]:
+                        try:
+                            old_l_msg = await list_channel.fetch_message(active_line_check["message_id"])
+                            await old_l_msg.delete()
+                            active_line_check["message_id"] = None
+                        except Exception:
+                            pass
+
+                await update_status_channels(message.guild, active=False)
+
+                # Vyčištění zpráv v announcement kanálu tak, aby zůstala jen první zpráva
+                try:
+                    messages_to_delete = []
+                    async for history_msg in message.channel.history(limit=100):
+                        messages_to_delete.append(history_msg)
+                    
+                    if messages_to_delete:
+                        # Seřadíme od nejstarší po nejnovější a první zprávu (screenshot) vynecháme
+                        messages_to_delete.sort(key=lambda m: m.created_at)
+                        to_purge = messages_to_delete[1:] # První zůstává
+                        if to_purge:
+                            await message.channel.delete_messages(to_purge)
+                except Exception as e:
+                    print(f"Error purging announcement channel: {e}")
+
+                try:
+                    await message.channel.send("🚨 **Mass Leave detected! Raid and Line Check have been automatically terminated.**", delete_after=10)
+                except Exception:
+                    pass
 
         if message.channel.id == LINE_INPUT_CHANNEL_ID:
             text = message.content.strip().lower()
@@ -1036,7 +1048,6 @@ async def raidnotifylist(interaction: discord.Interaction):
         return
     
     mentions = [f"<@{uid}>" for uid in notification_subscribers]
-    # Rozdělení na bloky, kdyby bylo členů moc
     txt = "\n".join(mentions)
     
     embed = discord.Embed(
@@ -1117,7 +1128,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
         "target": target,
         "server_link": link,
         "raid_id": raid_id,
-        "responders": {},
+        "responders": [],
         "host": interaction.user,
         "start_time": now_utc,
         "message_id": None,
@@ -1134,7 +1145,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
     if announcement_channel:
         try:
             ann_msg = await announcement_channel.send(
-                content="@everyone 🚨 **NEW RAID ANNOUNCEMENT**", 
+                content="@everyone ⚔️ **RAID TIME!** Everyone join! 🔥", 
                 embed=embed, 
                 view=view, 
                 allowed_mentions=discord.AllowedMentions(everyone=True)
@@ -1144,6 +1155,14 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
             asyncio.create_task(update_raid_timer(interaction.guild, ann_msg, raid_id))
         except Exception as e:
             print(f"Error sending announcement: {e}")
+
+    # Automatické odeslání do raid-lines kanálu
+    lines_channel = bot.get_channel(RAID_LINES_CHANNEL_ID)
+    if lines_channel:
+        try:
+            await lines_channel.send(f"📋 **Automated Line Check triggered for Raid: {target}**\nUse `/checklines` to review current queue status.")
+        except Exception as e:
+            print(f"Failed to send auto checklines message: {e}")
 
     await update_status_channels(interaction.guild, active=True, raid_data=raid_data)
 
@@ -1202,11 +1221,16 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
         print(f"Error updating status channels: {e}")
 
     responders = raid_data["responders"]
+    if isinstance(responders, dict):
+        responders_list = list(responders.keys())
+    else:
+        responders_list = list(responders)
+
     xp_awarded_base = 100
     host_bonus = 150
     mvp_bonus = 150
 
-    for uid in responders.keys():
+    for uid in responders_list:
         if uid not in loa_records:
             current_streak = user_streaks.get(uid, 0) + 1
             user_streaks[uid] = current_streak
@@ -1231,7 +1255,7 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
         color=discord.Color.gold(),
     )
     embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
-    embed.add_field(name="👥 Total Participants:", value=str(len(responders)), inline=True)
+    embed.add_field(name="👥 Total Participants:", value=str(len(responders_list)), inline=True)
     embed.add_field(name="👑 Host Bonus:", value=f"<@{host_id}> (+{host_bonus} XP)", inline=True)
     if mvp:
         embed.add_field(name="🌟 Raid MVP:", value=f"<@{mvp.id}> (+{mvp_bonus} XP)", inline=True)
