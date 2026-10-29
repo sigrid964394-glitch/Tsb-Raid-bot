@@ -366,7 +366,6 @@ class RallyBot(commands.Bot):
         if message.author.bot:
             return
 
-        # Automatické ukončení raidu a promazání kanálu při zadání "mass leave" v raid annc kanálu
         if message.channel.id == ANNOUNCEMENT_CHANNEL_ID and "mass leave" in message.content.lower():
             guild_id = message.guild.id
             raid_data = active_raids.get(guild_id)
@@ -374,7 +373,6 @@ class RallyBot(commands.Bot):
             if raid_data and raid_data.get("active"):
                 raid_data["active"] = False
 
-                # Smazání dočasného hlasového kanálu
                 if raid_data.get("voice_channel_id"):
                     v_chan = message.guild.get_channel(raid_data["voice_channel_id"])
                     if v_chan:
@@ -383,7 +381,6 @@ class RallyBot(commands.Bot):
                         except Exception:
                             pass
 
-                # Ukončení aktivního checklines
                 if active_line_check["active"]:
                     active_line_check["active"] = False
                     list_channel = message.guild.get_channel(LINE_LIST_CHANNEL_ID)
@@ -397,16 +394,14 @@ class RallyBot(commands.Bot):
 
                 await update_status_channels(message.guild, active=False)
 
-                # Vyčištění zpráv v announcement kanálu tak, aby zůstala jen první zpráva
                 try:
                     messages_to_delete = []
                     async for history_msg in message.channel.history(limit=100):
                         messages_to_delete.append(history_msg)
                     
                     if messages_to_delete:
-                        # Seřadíme od nejstarší po nejnovější a první zprávu (screenshot) vynecháme
                         messages_to_delete.sort(key=lambda m: m.created_at)
-                        to_purge = messages_to_delete[1:] # První zůstává
+                        to_purge = messages_to_delete[1:]
                         if to_purge:
                             await message.channel.delete_messages(to_purge)
                 except Exception as e:
@@ -832,6 +827,39 @@ async def loalist(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
+@bot.tree.command(name="testraid", description="Test how the raid embed and buttons look without pinging anyone (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(operation_name="Operation name", target="Target group", server_link="Roblox link")
+async def testraid(interaction: discord.Interaction, operation_name: str, target: str, server_link: str):
+    # Ephemeral = vidíš to jen ty, nespustí to skutečný raid ani nepingne lidi
+    await interaction.response.defer(ephemeral=True)
+
+    link = server_link.strip()
+    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://")):
+        link = "https://" + link
+
+    mock_raid_data = {
+        "active": True,
+        "operation_name": operation_name,
+        "target": target,
+        "server_link": link,
+        "raid_id": 999,
+        "responders": [interaction.user.id],  # Ukázkově přidá tebe do seznamu joining
+        "host": interaction.user,
+        "start_time": datetime.datetime.now(datetime.timezone.utc),
+    }
+
+    embed = build_raid_embed(mock_raid_data)
+    view = RaidButtons(server_url=link)
+
+    await interaction.followup.send(
+        content="🧪 **TEST PREVIEW** (Only you can see this message):",
+        embed=embed,
+        view=view,
+        ephemeral=True
+    )
+
+
 @bot.tree.command(name="snipe", description="Precise check if a Roblox user is playing TSB with RoPro join link & Avatar")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(username="Roblox username to check")
@@ -895,7 +923,6 @@ async def snipe(interaction: discord.Interaction, username: str):
                 now_unix = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
                 view = None
 
-                # POKUD JE UŽIVATEL "OFFLINE" (NEBO MÁ SKRYTÉ SOUKROMÍ), SKENUJEME PUBLIC SERVERY TSB (10449761463)
                 if user_presence_type == 0:
                     tsb_place_id = 10449761463
                     found_job_id = await scan_public_servers_for_player(session, tsb_place_id, user_id)
@@ -1156,7 +1183,6 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
         except Exception as e:
             print(f"Error sending announcement: {e}")
 
-    # Automatické odeslání do raid-lines kanálu
     lines_channel = bot.get_channel(RAID_LINES_CHANNEL_ID)
     if lines_channel:
         try:
