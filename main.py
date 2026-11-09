@@ -22,8 +22,9 @@ LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
 STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist & alt alerts
 RAID_LINES_CHANNEL_ID = 1561357393370153067  # Raid lines channel
 
-# Role ID to ping for watchlist alerts
+# Role IDs
 WATCHLIST_PING_ROLE_ID = 1482785026604269866
+VERIFIED_ROLE_ID = 1561357391574868055  # Verified role ID required for announcements / DMs
 
 # Line Check / Queue Channel IDs
 LINE_LIST_CHANNEL_ID = 1562111061551878215  # Channel where the 1-100 list Embed is posted
@@ -52,6 +53,12 @@ verified_users = {}  # discord_user_id -> {"roblox_name": str, "roblox_id": int}
 total_raids_history = 0
 announcement_message_ids = {}  # guild_id -> message object
 last_raid_timestamp = {}  # guild_id -> datetime
+
+# Tracing pending data deletions (user_id -> asyncio.Task)
+pending_deletions = {}
+
+# Task tracking for 3-hour raid pings (guild_id -> asyncio.Task)
+raid_reminder_tasks = {}
 
 # Line Check Global State
 active_line_check = {
@@ -105,6 +112,17 @@ def save_data():
 
 # Load stored history on startup
 load_data()
+
+
+def reindex_line_gaps():
+    """Posune všechny hráče dopředu, pokud v linii vznikne mezera."""
+    if not active_line_check["lines"]:
+        return
+    sorted_positions = sorted(active_line_check["lines"].items(), key=lambda x: x[0])
+    new_lines = {}
+    for index, (_, uid) in enumerate(sorted_positions, start=1):
+        new_lines[index] = uid
+    active_line_check["lines"] = new_lines
 
 
 async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> str | None:
@@ -166,7 +184,8 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
             f"🎯 **Target:** {raid_data['target']}\n"
             f"🔗 **Private server:** {raid_data['server_link']}\n"
             f"⏰ **When:** <t:{start_time_unix}:R>\n\n"
-            f"Click “**⚔️ Join raid**” to join the server directly!\n\n"
+            f"Click “**⚔️ Join raid**” to join the server directly!\n"
+            f"⚠️ *Use the 'Line' button ONLY at the very start. Otherwise, use <#{RAID_LINES_CHANNEL_ID}>.*\n\n"
             f"✅ **Joining ({total_count})**\n"
             f"{members_mentions}"
         ),
@@ -216,6 +235,24 @@ def build_line_check_embed() -> discord.Embed:
     status_str = "🟢 **OPEN & ACTIVE**" if active_line_check["active"] else "⏹️ **CLOSED**"
     embed.set_footer(text=f"Total Claimed: {total_filled}/100 • Queue Status: {status_str}")
     return embed
+
+
+async def raid_three_hour_reminder(guild: discord.Guild, raid_id: int):
+    """Pravidelné pnutí v oznamovacím kanálu každé 3 hodiny, pokud raid stále běží."""
+    try:
+        while True:
+            await asyncio.sleep(10800)  # 3 hodiny = 10800 sekund
+            raid_data = active_raids.get(guild.id)
+            if not raid_data or not raid_data.get("active") or raid_data.get("raid_id") != raid_id:
+                break
+            announcement_channel = guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
+            if announcement_channel:
+                await announcement_channel.send(
+                    content="@everyone 🚨 **The raid is still On-going anyone available join if you got time**",
+                    allowed_mentions=discord.AllowedMentions(everyone=True)
+                )
+    except asyncio.CancelledError:
+        pass
 
 
 async def update_raid_timer(guild: discord.Guild, message: discord.Message, raid_id: int):
@@ -284,6 +321,52 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
             print(f"Could not update status channel: {e}")
 
 
+class LineModal(ui.Modal, title="Claim Line Number (Start Only)"):
+    line_number_input = ui.TextInput(
+        label="Line Number (1–100)",
+        placeholder="Enter a number from 1 to 100...",
+        min_length=1,
+        max_length=3,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        
+        if not active_line_check["active"]:
+            await interaction.followup.send("❌ There is no active line check right now.", ephemeral=True)
+            return
+
+        try:
+            line_num = int(self.line_number_input.value.strip())
+        except ValueError:
+            await interaction.followup.send("❌ Please enter a valid number between 1 and 100.", ephemeral=True)
+            return
+
+        if not (1 <= line_num <= 100):
+            await interaction.followup.send("❌ Line number must be between 1 and 100.", ephemeral=True)
+            return
+
+        author_id = interaction.user.id
+
+        previous_spots = [line for line, uid in active_line_check["lines"].items() if uid == author_id]
+        for spot in previous_spots:
+            del active_line_check["lines"][spot]
+
+        active_line_check["lines"][line_num] = author_id
+
+        list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
+        if list_channel and active_line_check["message_id"]:
+            try:
+                msg = await list_channel.fetch_message(active_line_check["message_id"])
+                embed = build_line_check_embed()
+                await msg.edit(embed=embed)
+            except Exception as e:
+                print(f"Error updating line list embed from button: {e}")
+
+        await interaction.followup.send(f"✅ Successfully claimed line `#{line_num}`!", ephemeral=True)
+
+
 class SimpleJoinButton(ui.Button):
     def __init__(self):
         super().__init__(label="I'm joining", emoji="✅", style=discord.ButtonStyle.success)
@@ -319,17 +402,47 @@ class SimpleJoinButton(ui.Button):
         await interaction.followup.send(msg, ephemeral=True)
 
 
+class LineButton(ui.Button):
+    def __init__(self):
+        super().__init__(label="Line", emoji="🔢", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction):
+        if not active_line_check["active"]:
+            await interaction.response.send_message("❌ There is no active line check right now.", ephemeral=True)
+            return
+        await interaction.response.send_modal(LineModal())
+
+
 class RaidButtons(ui.View):
     def __init__(self, server_url: str):
         super().__init__(timeout=None)
         self.add_item(ui.Button(label="Join raid", url=server_url, emoji="⚔️", style=discord.ButtonStyle.link))
         self.add_item(SimpleJoinButton())
+        self.add_item(LineButton())
 
 
 class WatchlistActionView(ui.View):
     def __init__(self, join_url: str):
         super().__init__(timeout=None)
         self.add_item(ui.Button(label="JOIN TARGET (RoPro)", url=join_url, emoji="⚡", style=discord.ButtonStyle.link))
+
+
+async def schedule_user_data_purge(user_id: int):
+    """Počká 48 hodin (2 dny) a pokud se uživatel nevráti, smaže jeho XP, streak a statistiky."""
+    try:
+        await asyncio.sleep(172800)  # 48 hodin = 172800 sekund
+        user_xp.pop(user_id, None)
+        user_joined_counts.pop(user_id, None)
+        user_streaks.pop(user_id, None)
+        host_counts.pop(user_id, None)
+        loa_records.pop(user_id, None)
+        verified_users.pop(user_id, None)
+        save_data()
+        print(f"🗑️ Purged all data for user {user_id} after 2 days of server absence.")
+    except asyncio.CancelledError:
+        print(f"🔄 User {user_id} rejoined within 2 days. Data deletion cancelled!")
+    finally:
+        pending_deletions.pop(user_id, None)
 
 
 class RallyBot(commands.Bot):
@@ -345,22 +458,38 @@ class RallyBot(commands.Bot):
         synced = await self.tree.sync(guild=MY_SERVER_ID)
         print(f"✅ Synchronized {len(synced)} commands to server 1561357391574868051!")
 
-        guild = self.get_guild(1561357391574868051)
-        if guild:
-            roles_to_create = [
-                ("Night Raider", discord.Color.purple()),
-                ("Day Raider", discord.Color.gold()),
-                ("All Day Raider", discord.Color.red())
-            ]
-            for r_name, r_color in roles_to_create:
-                if not discord.utils.get(guild.roles, name=r_name):
-                    try:
-                        await guild.create_role(name=r_name, color=r_color, mentionable=True)
-                        print(f"Auto-created Discord role: {r_name}")
-                    except Exception as e:
-                        print(f"Could not auto-create role {r_name}: {e}")
-
         self.watchlist_loop.start()
+
+    async def on_member_remove(self, member: discord.Member):
+        user_id = member.id
+        
+        if user_id in notification_subscribers:
+            notification_subscribers.remove(user_id)
+            save_data()
+
+        user_spots = [line for line, uid in active_line_check["lines"].items() if uid == user_id]
+        if user_spots:
+            for spot in user_spots:
+                del active_line_check["lines"][spot]
+            reindex_line_gaps()
+            list_channel = self.get_channel(LINE_LIST_CHANNEL_ID)
+            if list_channel and active_line_check["message_id"]:
+                try:
+                    msg = await list_channel.fetch_message(active_line_check["message_id"])
+                    embed = build_line_check_embed()
+                    await msg.edit(embed=embed)
+                except Exception:
+                    pass
+
+        if user_id not in pending_deletions:
+            task = asyncio.create_task(schedule_user_data_purge(user_id))
+            pending_deletions[user_id] = task
+
+    async def on_member_join(self, member: discord.Member):
+        user_id = member.id
+        if user_id in pending_deletions:
+            pending_deletions[user_id].cancel()
+            print(f"✅ Member {member.display_name} rejoined! Restored streak and data.")
 
     async def on_message(self, message: discord.Message):
         if message.author.bot:
@@ -372,6 +501,10 @@ class RallyBot(commands.Bot):
             
             if raid_data and raid_data.get("active"):
                 raid_data["active"] = False
+
+                if guild_id in raid_reminder_tasks:
+                    raid_reminder_tasks[guild_id].cancel()
+                    del raid_reminder_tasks[guild_id]
 
                 if raid_data.get("voice_channel_id"):
                     v_chan = message.guild.get_channel(raid_data["voice_channel_id"])
@@ -586,6 +719,13 @@ async def verify(interaction: discord.Interaction, username: str):
             }
             save_data()
 
+            verified_role = interaction.guild.get_role(VERIFIED_ROLE_ID)
+            if verified_role and isinstance(interaction.user, discord.Member):
+                try:
+                    await interaction.user.add_roles(verified_role)
+                except Exception as e:
+                    print(f"Could not assign Verified role: {e}")
+
             if account_age_days < 30:
                 staff_channel = interaction.guild.get_channel(STAFF_CHANNEL_ID)
                 if staff_channel:
@@ -602,36 +742,7 @@ async def verify(interaction: discord.Interaction, username: str):
         await interaction.followup.send(f"❌ An error occurred while executing `/verify`: `{e}`", ephemeral=True)
 
 
-@bot.tree.command(name="checklines", description="Start a 1-100 line check queue (Authorized roles only)")
-@check_raid_list_permissions()
-async def checklines(interaction: discord.Interaction):
-    await interaction.response.defer(ephemeral=True)
-
-    list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
-    if not list_channel:
-        await interaction.followup.send("❌ Raid list channel not found.", ephemeral=True)
-        return
-
-    if active_line_check["message_id"]:
-        try:
-            old_msg = await list_channel.fetch_message(active_line_check["message_id"])
-            await old_msg.delete()
-        except Exception:
-            pass
-
-    active_line_check["active"] = True
-    active_line_check["lines"] = {}
-
-    embed = build_line_check_embed()
-    msg = await list_channel.send(content="🚨 **RAID LINE CHECK IS NOW OPEN!**", embed=embed)
-    active_line_check["message_id"] = msg.id
-
-    await update_status_channels(interaction.guild, active=active_raids.get(interaction.guild_id, {}).get("active", False))
-
-    await interaction.followup.send(f"✅ Line check successfully launched in <#{LINE_LIST_CHANNEL_ID}>!", ephemeral=True)
-
-
-@bot.tree.command(name="checklistend", description="End the current line check queue (Authorized roles only)")
+@bot.tree.command(name="checklistend", description="End the current line check queue manually (Authorized roles only)")
 @check_raid_list_permissions()
 async def checklistend(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -656,6 +767,359 @@ async def checklistend(interaction: discord.Interaction):
     await interaction.followup.send("✅ Line check closed and deleted successfully!", ephemeral=True)
 
 
+@bot.tree.command(name="dmannc", description="DM a custom text announcement directly to all Verified role members (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(message="The message text to send to all Verified members")
+async def dmannc(interaction: discord.Interaction, message: str):
+    await interaction.response.defer(ephemeral=True)
+
+    verified_role = interaction.guild.get_role(VERIFIED_ROLE_ID)
+    if not verified_role:
+        await interaction.followup.send("❌ Verified role not found on this server.", ephemeral=True)
+        return
+
+    verified_members = [m for m in verified_role.members if not m.bot]
+    if not verified_members:
+        await interaction.followup.send("❌ No non-bot members found with the Verified role.", ephemeral=True)
+        return
+
+    success_count = 0
+    fail_count = 0
+
+    embed = discord.Embed(
+        title="📢 CLAN ANNOUNCEMENT",
+        description=message,
+        color=discord.Color.blue()
+    )
+    embed.set_footer(text=f"Sent by {interaction.user.display_name}")
+
+    for member in verified_members:
+        try:
+            await member.send(embed=embed)
+            success_count += 1
+            await asyncio.sleep(0.5)
+        except Exception:
+            fail_count += 1
+
+    await interaction.followup.send(
+        f"✅ Announcement sent to **{success_count}** Verified members ({fail_count} failed/DMs closed).",
+        ephemeral=True
+    )
+
+
+@bot.tree.command(name="announcement", description="Send an announcement message link directly to DMs of all Verified members (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(message_link="The Discord message link to broadcast to Verified members")
+async def announcement(interaction: discord.Interaction, message_link: str):
+    await interaction.response.defer(ephemeral=True)
+
+    pattern = r"https://discord\.com/channels/(\d+)/(\d+)/(\d+)"
+    match = re.match(pattern, message_link.strip())
+    if not match:
+        await interaction.followup.send("❌ Invalid Discord message link format!", ephemeral=True)
+        return
+
+    _, channel_id, message_id = map(int, match.groups())
+    
+    src_channel = interaction.guild.get_channel(channel_id)
+    if not src_channel:
+        await interaction.followup.send("❌ Source channel not found in this server.", ephemeral=True)
+        return
+
+    try:
+        target_message = await src_channel.fetch_message(message_id)
+    except Exception as e:
+        await interaction.followup.send(f"❌ Failed to fetch message: `{e}`", ephemeral=True)
+        return
+
+    verified_role = interaction.guild.get_role(VERIFIED_ROLE_ID)
+    if not verified_role:
+        await interaction.followup.send("❌ Verified role not found on this server.", ephemeral=True)
+        return
+
+    verified_members = [m for m in verified_role.members if not m.bot]
+    
+    if not verified_members:
+        await interaction.followup.send("❌ No non-bot members found with the Verified role.", ephemeral=True)
+        return
+
+    success_count = 0
+    fail_count = 0
+
+    for member in verified_members:
+        try:
+            content_to_send = target_message.content or "📢 **NEW ANNOUNCEMENT**"
+            embeds_to_send = target_message.embeds if target_message.embeds else []
+            
+            await member.send(content=content_to_send, embeds=embeds_to_send)
+            success_count += 1
+            await asyncio.sleep(0.5)
+        except Exception:
+            fail_count += 1
+
+    await interaction.followup.send(
+        f"✅ Announcement sent to **{success_count}** Verified members ({fail_count} failed/DMs closed).",
+        ephemeral=True
+    )
+
+
+@bot.tree.command(name="dmall", description="DM all Verified members with the active raid details (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+async def dmall(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+
+    guild_id = interaction.guild_id
+    raid_data = active_raids.get(guild_id)
+
+    if not raid_data or not raid_data.get("active"):
+        await interaction.followup.send("❌ There is no active raid in progress to DM members about.", ephemeral=True)
+        return
+
+    verified_role = interaction.guild.get_role(VERIFIED_ROLE_ID)
+    if not verified_role:
+        await interaction.followup.send("❌ Verified role not found on this server.", ephemeral=True)
+        return
+
+    verified_members = [m for m in verified_role.members if not m.bot]
+
+    embed = build_raid_embed(raid_data)
+    view = RaidButtons(server_url=raid_data["server_link"])
+
+    success_count = 0
+    fail_count = 0
+
+    for member in verified_members:
+        try:
+            await member.send(
+                content="🚨 **EMERGENCY RAID ALERT!** An active operation is underway, join immediately:",
+                embed=embed,
+                view=view
+            )
+            success_count += 1
+            await asyncio.sleep(0.5)
+        except Exception:
+            fail_count += 1
+
+    await interaction.followup.send(
+        f"✅ Mass DM complete! Successfully sent to **{success_count}** Verified members ({fail_count} skipped/failed).",
+        ephemeral=True
+    )
+
+
+@bot.tree.command(name="raidstart", description="Launch a new operation raid instantly (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(operation_name="Operation name", target="Target group", server_link="Roblox link")
+async def raidstart(interaction: discord.Interaction, operation_name: str, target: str, server_link: str):
+    global total_raids_history
+    await interaction.response.defer(ephemeral=True)
+    guild = interaction.guild
+    guild_id = interaction.guild_id
+
+    if guild_id in active_raids and active_raids[guild_id].get("active"):
+        await interaction.followup.send("❌ An active raid is already in progress!", ephemeral=True)
+        return
+
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    last_time = last_raid_timestamp.get(guild_id)
+    if last_time and (now_utc - last_time).total_seconds() < 60:
+        remaining = int(60 - (now_utc - last_time).total_seconds())
+        await interaction.followup.send(f"⏳ Cooldown active! Wait {remaining}s.", ephemeral=True)
+        return
+
+    link = server_link.strip()
+    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://")):
+        link = "https://" + link
+
+    temp_voice = None
+    try:
+        temp_voice = await guild.create_voice_channel(
+            name=f"🔊 🚨-{operation_name[:15]}",
+            reason="Auto-created Raid Voice Channel"
+        )
+    except Exception as e:
+        print(f"Could not create temp voice channel: {e}")
+
+    total_raids_history += 1
+    host_id = interaction.user.id
+    host_counts[host_id] = host_counts.get(host_id, 0) + 1
+    last_raid_timestamp[guild_id] = now_utc
+    save_data()
+
+    raid_id = total_raids_history
+    raid_data = {
+        "active": True,
+        "operation_name": operation_name,
+        "target": target,
+        "server_link": link,
+        "raid_id": raid_id,
+        "responders": [],
+        "host": interaction.user,
+        "start_time": now_utc,
+        "message_id": None,
+        "channel_id": ANNOUNCEMENT_CHANNEL_ID,
+        "voice_channel_id": temp_voice.id if temp_voice else None
+    }
+    active_raids[guild_id] = raid_data
+
+    embed = build_raid_embed(raid_data)
+    view = RaidButtons(server_url=link)
+    await interaction.followup.send("✅ Raid launched successfully!", ephemeral=True)
+
+    announcement_channel = interaction.guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
+    if announcement_channel:
+        try:
+            ann_msg = await announcement_channel.send(
+                content="@everyone ⚔️ **RAID TIME!** Everyone join! 🔥", 
+                embed=embed, 
+                view=view, 
+                allowed_mentions=discord.AllowedMentions(everyone=True)
+            )
+            raid_data["message_id"] = ann_msg.id
+            announcement_message_ids[guild_id] = ann_msg
+            asyncio.create_task(update_raid_timer(interaction.guild, ann_msg, raid_id))
+        except Exception as e:
+            print(f"Error sending announcement: {e}")
+
+    # Spuštění 3-hodinového odpočtu pro automatický ping
+    if guild_id in raid_reminder_tasks:
+        raid_reminder_tasks[guild_id].cancel()
+    raid_reminder_tasks[guild_id] = asyncio.create_task(raid_three_hour_reminder(guild, raid_id))
+
+    # AUTOMATICKÉ SPUŠTĚNÍ PLNÉHO LINE CHECK EMBEDU
+    list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
+    if list_channel:
+        try:
+            if active_line_check["message_id"]:
+                try:
+                    old_msg = await list_channel.fetch_message(active_line_check["message_id"])
+                    await old_msg.delete()
+                except Exception:
+                    pass
+
+            active_line_check["active"] = True
+            active_line_check["lines"] = {}
+
+            line_embed = build_line_check_embed()
+            msg = await list_channel.send(content="🚨 **RAID LINE CHECK IS NOW OPEN!**", embed=line_embed)
+            active_line_check["message_id"] = msg.id
+        except Exception as e:
+            print(f"Failed to auto-trigger line check on raid start: {e}")
+
+    await update_status_channels(interaction.guild, active=True, raid_data=raid_data)
+
+    for user_id in notification_subscribers:
+        try:
+            user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+            if user:
+                dm_embed = build_raid_embed(raid_data)
+                dm_view = RaidButtons(server_url=link)
+                await user.send(content="🚨 **RAID ALERT!** A new operation has started:", embed=dm_embed, view=dm_view)
+        except Exception:
+            pass
+
+
+@bot.tree.command(name="raidend", description="End active raid, delete line check embed, distribute XP with streaks (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+@app_commands.describe(mvp="Optional MVP user")
+async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
+    await interaction.response.defer(ephemeral=False)
+    
+    guild = interaction.guild
+    guild_id = interaction.guild_id
+    raid_data = active_raids.get(guild_id)
+
+    if not raid_data or not raid_data.get("active"):
+        await interaction.followup.send("No raid is currently active to end.", ephemeral=True)
+        return
+
+    raid_data["active"] = False
+
+    if guild_id in raid_reminder_tasks:
+        raid_reminder_tasks[guild_id].cancel()
+        del raid_reminder_tasks[guild_id]
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    elapsed = now - raid_data["start_time"]
+    mins, secs = divmod(int(elapsed.total_seconds()), 60)
+    duration_str = f"{mins}m {secs}s"
+
+    if active_line_check["active"]:
+        active_line_check["active"] = False
+        list_channel = guild.get_channel(LINE_LIST_CHANNEL_ID)
+        if list_channel and active_line_check["message_id"]:
+            try:
+                old_l_msg = await list_channel.fetch_message(active_line_check["message_id"])
+                await old_l_msg.delete()
+                active_line_check["message_id"] = None
+            except Exception as e:
+                print(f"Could not auto-delete line check on raidend: {e}")
+
+    if raid_data.get("voice_channel_id"):
+        v_chan = guild.get_channel(raid_data["voice_channel_id"])
+        if v_chan:
+            try:
+                await v_chan.delete(reason="Raid Concluded")
+            except Exception as e:
+                print(f"Could not delete temp voice channel: {e}")
+
+    ann_msg = announcement_message_ids.get(guild_id)
+    if ann_msg:
+        try:
+            embed = build_raid_embed(raid_data)
+            embed.color = discord.Color.dark_gray()
+            embed.title = "⏹️ RAID HAS ENDED"
+            await ann_msg.edit(content="⏹️ **RAID HAS ENDED**", embed=embed, view=None)
+        except Exception:
+            pass
+
+    try:
+        await update_status_channels(interaction.guild, active=False)
+    except Exception as e:
+        print(f"Error updating status channels: {e}")
+
+    responders = raid_data["responders"]
+    if isinstance(responders, dict):
+        responders_list = list(responders.keys())
+    else:
+        responders_list = list(responders)
+
+    xp_awarded_base = 100
+    host_bonus = 150
+    mvp_bonus = 150
+
+    for uid in responders_list:
+        if uid not in loa_records:
+            current_streak = user_streaks.get(uid, 0) + 1
+            user_streaks[uid] = current_streak
+        else:
+            current_streak = user_streaks.get(uid, 0)
+
+        streak_multiplier = min(1.0 + (current_streak * 0.1), 2.0)
+        final_xp = int(xp_awarded_base * streak_multiplier)
+        user_xp[uid] = user_xp.get(uid, 0) + final_xp
+
+    host_id = raid_data["host"].id
+    user_xp[host_id] = user_xp.get(host_id, 0) + host_bonus
+
+    if mvp:
+        user_xp[mvp.id] = user_xp.get(mvp.id, 0) + mvp_bonus
+
+    save_data()
+
+    embed = discord.Embed(
+        title="🏁 RAID CONCLUDED — SUMMARY",
+        description=f"Operation **{raid_data['operation_name']}** has ended.",
+        color=discord.Color.gold(),
+    )
+    embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
+    embed.add_field(name="👥 Total Participants:", value=str(len(responders_list)), inline=True)
+    embed.add_field(name="👑 Host Bonus:", value=f"<@{host_id}> (+{host_bonus} XP)", inline=True)
+    if mvp:
+        embed.add_field(name="🌟 Raid MVP:", value=f"<@{mvp.id}> (+{mvp_bonus} XP)", inline=True)
+
+    await interaction.followup.send(embed=embed)
+
+
 @bot.tree.command(name="setline", description="Admin override: Assign a member directly to a line number")
 @check_raid_list_permissions()
 @app_commands.describe(member="Member to assign", line_number="Line number 1-100")
@@ -675,6 +1139,7 @@ async def setline(interaction: discord.Interaction, member: discord.Member, line
         del active_line_check["lines"][spot]
 
     active_line_check["lines"][line_number] = member.id
+    reindex_line_gaps()
 
     list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
     if list_channel and active_line_check["message_id"]:
@@ -707,6 +1172,8 @@ async def kickline(interaction: discord.Interaction, member: discord.Member):
     for spot in user_spots:
         del active_line_check["lines"][spot]
 
+    reindex_line_gaps()
+
     list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
     if list_channel and active_line_check["message_id"]:
         try:
@@ -737,6 +1204,8 @@ async def removeoffline(interaction: discord.Interaction):
     for spot in user_spots:
         del active_line_check["lines"][spot]
 
+    reindex_line_gaps()
+
     list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
     if list_channel and active_line_check["message_id"]:
         try:
@@ -747,41 +1216,6 @@ async def removeoffline(interaction: discord.Interaction):
             print(f"Error updating line list embed: {e}")
 
     await interaction.followup.send("✅ You have been successfully removed from the line check list!", ephemeral=True)
-
-
-@bot.tree.command(name="dmall", description="DM all members in the server with the active raid details (Admin only)")
-@app_commands.checks.has_permissions(administrator=True)
-async def dmall(interaction: discord.Interaction):
-    guild_id = interaction.guild_id
-    raid_data = active_raids.get(guild_id)
-
-    if not raid_data or not raid_data.get("active"):
-        await interaction.response.send_message("❌ There is no active raid in progress to DM members about.", ephemeral=True)
-        return
-
-    await interaction.response.defer(ephemeral=True)
-
-    embed = build_raid_embed(raid_data)
-    view = RaidButtons(server_url=raid_data["server_link"])
-
-    success_count = 0
-    fail_count = 0
-
-    for member in interaction.guild.members:
-        if member.bot:
-            continue
-        try:
-            await member.send(
-                content="🚨 **EMERGENCY RAID ALERT!** An active operation is underway, join immediately:",
-                embed=embed,
-                view=view
-            )
-            success_count += 1
-            await asyncio.sleep(0.5)
-        except Exception:
-            fail_count += 1
-
-    await interaction.followup.send(f"✅ Mass DM complete! Successfully sent to **{success_count}** members ({fail_count} skipped/failed).", ephemeral=True)
 
 
 @bot.tree.command(name="loa", description="Submit a Leave of Absence notice to freeze your raid streak")
@@ -831,7 +1265,6 @@ async def loalist(interaction: discord.Interaction):
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(operation_name="Operation name", target="Target group", server_link="Roblox link")
 async def testraid(interaction: discord.Interaction, operation_name: str, target: str, server_link: str):
-    # Ephemeral = vidíš to jen ty, nespustí to skutečný raid ani nepingne lidi
     await interaction.response.defer(ephemeral=True)
 
     link = server_link.strip()
@@ -844,7 +1277,7 @@ async def testraid(interaction: discord.Interaction, operation_name: str, target
         "target": target,
         "server_link": link,
         "raid_id": 999,
-        "responders": [interaction.user.id],  # Ukázkově přidá tebe do seznamu joining
+        "responders": [interaction.user.id],
         "host": interaction.user,
         "start_time": datetime.datetime.now(datetime.timezone.utc),
     }
@@ -1107,186 +1540,6 @@ async def myraids(interaction: discord.Interaction):
     embed.add_field(name="🔥 Raid Attendance Streak:", value=f"{streak} Raids in a row{is_loa}", inline=True)
     embed.add_field(name="⭐ Total XP:", value=f"{xp} XP", inline=True)
     await interaction.followup.send(embed=embed, ephemeral=True)
-
-
-@bot.tree.command(name="raidstart", description="Launch a new operation raid instantly (Admin only)")
-@app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(operation_name="Operation name", target="Target group", server_link="Roblox link")
-async def raidstart(interaction: discord.Interaction, operation_name: str, target: str, server_link: str):
-    global total_raids_history
-    await interaction.response.defer(ephemeral=True)
-    guild = interaction.guild
-    guild_id = interaction.guild_id
-
-    if guild_id in active_raids and active_raids[guild_id].get("active"):
-        await interaction.followup.send("❌ An active raid is already in progress!", ephemeral=True)
-        return
-
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
-    last_time = last_raid_timestamp.get(guild_id)
-    if last_time and (now_utc - last_time).total_seconds() < 60:
-        remaining = int(60 - (now_utc - last_time).total_seconds())
-        await interaction.followup.send(f"⏳ Cooldown active! Wait {remaining}s.", ephemeral=True)
-        return
-
-    link = server_link.strip()
-    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://")):
-        link = "https://" + link
-
-    temp_voice = None
-    try:
-        temp_voice = await guild.create_voice_channel(
-            name=f"🔊 🚨-{operation_name[:15]}",
-            reason="Auto-created Raid Voice Channel"
-        )
-    except Exception as e:
-        print(f"Could not create temp voice channel: {e}")
-
-    total_raids_history += 1
-    host_id = interaction.user.id
-    host_counts[host_id] = host_counts.get(host_id, 0) + 1
-    last_raid_timestamp[guild_id] = now_utc
-    save_data()
-
-    raid_id = total_raids_history
-    raid_data = {
-        "active": True,
-        "operation_name": operation_name,
-        "target": target,
-        "server_link": link,
-        "raid_id": raid_id,
-        "responders": [],
-        "host": interaction.user,
-        "start_time": now_utc,
-        "message_id": None,
-        "channel_id": ANNOUNCEMENT_CHANNEL_ID,
-        "voice_channel_id": temp_voice.id if temp_voice else None
-    }
-    active_raids[guild_id] = raid_data
-
-    embed = build_raid_embed(raid_data)
-    view = RaidButtons(server_url=link)
-    await interaction.followup.send("✅ Raid launched successfully!", ephemeral=True)
-
-    announcement_channel = interaction.guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
-    if announcement_channel:
-        try:
-            ann_msg = await announcement_channel.send(
-                content="@everyone ⚔️ **RAID TIME!** Everyone join! 🔥", 
-                embed=embed, 
-                view=view, 
-                allowed_mentions=discord.AllowedMentions(everyone=True)
-            )
-            raid_data["message_id"] = ann_msg.id
-            announcement_message_ids[guild_id] = ann_msg
-            asyncio.create_task(update_raid_timer(interaction.guild, ann_msg, raid_id))
-        except Exception as e:
-            print(f"Error sending announcement: {e}")
-
-    lines_channel = bot.get_channel(RAID_LINES_CHANNEL_ID)
-    if lines_channel:
-        try:
-            await lines_channel.send(f"📋 **Automated Line Check triggered for Raid: {target}**\nUse `/checklines` to review current queue status.")
-        except Exception as e:
-            print(f"Failed to send auto checklines message: {e}")
-
-    await update_status_channels(interaction.guild, active=True, raid_data=raid_data)
-
-    for user_id in notification_subscribers:
-        try:
-            user = bot.get_user(user_id) or await bot.fetch_user(user_id)
-            if user:
-                dm_embed = build_raid_embed(raid_data)
-                dm_view = RaidButtons(server_url=link)
-                await user.send(content="🚨 **RAID ALERT!** A new operation has started:", embed=dm_embed, view=dm_view)
-        except Exception:
-            pass
-
-
-@bot.tree.command(name="raidend", description="End active raid, distribute XP with streaks (Admin only)")
-@app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(mvp="Optional MVP user")
-async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
-    await interaction.response.defer(ephemeral=False)
-    
-    guild = interaction.guild
-    guild_id = interaction.guild_id
-    raid_data = active_raids.get(guild_id)
-
-    if not raid_data or not raid_data.get("active"):
-        await interaction.followup.send("No raid is currently active to end.", ephemeral=True)
-        return
-
-    raid_data["active"] = False
-    now = datetime.datetime.now(datetime.timezone.utc)
-    elapsed = now - raid_data["start_time"]
-    mins, secs = divmod(int(elapsed.total_seconds()), 60)
-    duration_str = f"{mins}m {secs}s"
-
-    if raid_data.get("voice_channel_id"):
-        v_chan = guild.get_channel(raid_data["voice_channel_id"])
-        if v_chan:
-            try:
-                await v_chan.delete(reason="Raid Concluded")
-            except Exception as e:
-                print(f"Could not delete temp voice channel: {e}")
-
-    ann_msg = announcement_message_ids.get(guild_id)
-    if ann_msg:
-        try:
-            embed = build_raid_embed(raid_data)
-            embed.color = discord.Color.dark_gray()
-            embed.title = "⏹️ RAID HAS ENDED"
-            await ann_msg.edit(content="⏹️ **RAID HAS ENDED**", embed=embed, view=None)
-        except Exception:
-            pass
-
-    try:
-        await update_status_channels(interaction.guild, active=False)
-    except Exception as e:
-        print(f"Error updating status channels: {e}")
-
-    responders = raid_data["responders"]
-    if isinstance(responders, dict):
-        responders_list = list(responders.keys())
-    else:
-        responders_list = list(responders)
-
-    xp_awarded_base = 100
-    host_bonus = 150
-    mvp_bonus = 150
-
-    for uid in responders_list:
-        if uid not in loa_records:
-            current_streak = user_streaks.get(uid, 0) + 1
-            user_streaks[uid] = current_streak
-        else:
-            current_streak = user_streaks.get(uid, 0)
-
-        streak_multiplier = min(1.0 + (current_streak * 0.1), 2.0)
-        final_xp = int(xp_awarded_base * streak_multiplier)
-        user_xp[uid] = user_xp.get(uid, 0) + final_xp
-
-    host_id = raid_data["host"].id
-    user_xp[host_id] = user_xp.get(host_id, 0) + host_bonus
-
-    if mvp:
-        user_xp[mvp.id] = user_xp.get(mvp.id, 0) + mvp_bonus
-
-    save_data()
-
-    embed = discord.Embed(
-        title="🏁 RAID CONCLUDED — SUMMARY",
-        description=f"Operation **{raid_data['operation_name']}** has ended.",
-        color=discord.Color.gold(),
-    )
-    embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
-    embed.add_field(name="👥 Total Participants:", value=str(len(responders_list)), inline=True)
-    embed.add_field(name="👑 Host Bonus:", value=f"<@{host_id}> (+{host_bonus} XP)", inline=True)
-    if mvp:
-        embed.add_field(name="🌟 Raid MVP:", value=f"<@{mvp.id}> (+{mvp_bonus} XP)", inline=True)
-
-    await interaction.followup.send(embed=embed)
 
 
 @bot.tree.command(name="raidleaderboard", description="Show Raid XP leaderboard")
