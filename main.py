@@ -587,7 +587,7 @@ class RallyBot(commands.Bot):
 
         await self.process_commands(message)
 
-    @tasks.loop(seconds=30)
+    @tasks.loop(seconds=90)
     async def watchlist_loop(self):
         if not watchlist:
             return
@@ -606,7 +606,7 @@ class RallyBot(commands.Bot):
                             presences = p_data.get("userPresences", [])
                             if presences:
                                 presence = presences[0]
-                                u_type = presence.get("userPresenceType")
+                                u_type = presence.get("userPresenceType", 0)
                                 game_name = presence.get("lastLocation", "")
                                 place_id = presence.get("placeId")
                                 job_id = presence.get("gameId")
@@ -615,6 +615,14 @@ class RallyBot(commands.Bot):
                                 
                                 if u_type != 0:
                                     watchlist[username]["last_spotted"] = f"<t:{now_unix}:R>"
+
+                                # Privacy Fallback for Watchlist
+                                if u_type == 2 and not place_id:
+                                    found_j_id = await scan_public_servers_for_player(session, 10449761463, user_id)
+                                    if found_j_id:
+                                        place_id = 10449761463
+                                        job_id = found_j_id
+                                        game_name = "The Strongest Battlegrounds"
 
                                 is_tsb = u_type == 2 and (place_id == 10449761463 or "battlegrounds" in game_name.lower())
                                 
@@ -657,7 +665,10 @@ class RallyBot(commands.Bot):
                                         watchlist[username]["last_status"] = new_status
                                         save_data()
                 except Exception as e:
-                    print(f"Watchlist loop error for {username}: {e}")
+                    print(f"Watchlist loop error for {username}: {type(e).__name__} - {e}")
+                
+                # Stagger requests to avoid Roblox API rate limits
+                await asyncio.sleep(1.5)
 
 
 bot = RallyBot()
@@ -1356,7 +1367,8 @@ async def snipe(interaction: discord.Interaction, username: str):
                 now_unix = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
                 view = None
 
-                if user_presence_type == 0:
+                # Privacy Fallback for Snipe
+                if user_presence_type in (0, 2) and not place_id:
                     tsb_place_id = 10449761463
                     found_job_id = await scan_public_servers_for_player(session, tsb_place_id, user_id)
                     
@@ -1364,7 +1376,7 @@ async def snipe(interaction: discord.Interaction, username: str):
                         user_presence_type = 2
                         place_id = tsb_place_id
                         job_id = found_job_id
-                        game_name = "The Strongest Battlegrounds (Public Server Scan)"
+                        game_name = "The Strongest Battlegrounds"
 
                 if user_presence_type == 0:
                     embed.description = "Status: **Offline / Hidden Privacy 💤**"
