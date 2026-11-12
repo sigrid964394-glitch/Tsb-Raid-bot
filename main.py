@@ -25,12 +25,14 @@ RAID_LINES_CHANNEL_ID = 1561357393370153067  # Raid lines channel
 # Role IDs
 WATCHLIST_PING_ROLE_ID = 1482785026604269866
 VERIFIED_ROLE_ID = 1561357391574868055  # Verified role ID required for announcements / DMs
+BOT_OWNER_ID = 1482785026604269866     # Your personal Discord User ID for monthly backups
 
 # Line Check / Queue Channel IDs
 LINE_LIST_CHANNEL_ID = 1562111061551878215  # Channel where the 1-100 list Embed is posted
 LINE_INPUT_CHANNEL_ID = 1561357393370153067  # Channel where users type q(number) or line(number)
 
 # Direct Channel Links
+SERVER_ANNOUNCEMENT_LINK = "https://discord.com/channels/1561357391574868051/1561357393370153065"
 LINE_LIST_LINK = "https://discord.com/channels/1561357391574868051/1562111061551878215"
 LINE_INPUT_LINK = "https://discord.com/channels/1561357391574868051/1561357393370153067"
 
@@ -321,6 +323,145 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
             print(f"Could not update status channel: {e}")
 
 
+class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
+    link_input = ui.TextInput(
+        label="New Private Server Link",
+        placeholder="Paste new Roblox server link here...",
+        style=discord.TextStyle.short,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        guild_id = interaction.guild_id
+        raid_data = active_raids.get(guild_id)
+
+        if not raid_data or not raid_data.get("active"):
+            await interaction.followup.send("❌ There is no active raid running right now.", ephemeral=True)
+            return
+
+        new_link = self.link_input.value.strip()
+        if not (new_link.startswith("http://") or new_link.startswith("https://") or new_link.startswith("roblox://") or new_link.startswith("roqol://")):
+            new_link = "https://" + new_link
+
+        raid_data["server_link"] = new_link
+
+        # Update announcement embed
+        ann_channel = interaction.guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
+        msg_id = raid_data.get("message_id")
+        if ann_channel and msg_id:
+            try:
+                msg = await ann_channel.fetch_message(msg_id)
+                embed = build_raid_embed(raid_data)
+                view = RaidButtons(server_url=new_link)
+                await msg.edit(embed=embed, view=view)
+            except Exception as e:
+                print(f"Failed to edit announcement message with new link: {e}")
+
+        await update_status_channels(interaction.guild, active=True, raid_data=raid_data)
+        await interaction.followup.send(f"✅ Raid server link successfully updated to:\n`{new_link}`", ephemeral=True)
+
+
+class UpdateLinkButton(ui.Button):
+    def __init__(self):
+        super().__init__(label="🔄 Update Link", style=discord.ButtonStyle.secondary, row=0)
+
+    async def callback(self, interaction: discord.Interaction):
+        if not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("❌ Only administrators can update the raid link.", ephemeral=True)
+            return
+        await interaction.response.send_modal(UpdateLinkModal())
+
+
+class DMAnnouncementView(ui.View):
+    def __init__(self, jump_url: str):
+        super().__init__(timeout=None)
+        self.add_item(ui.Button(label="View Server", url=jump_url, emoji="🔗", style=discord.ButtonStyle.link))
+
+
+class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
+    title_input = ui.TextInput(
+        label="Announcement Header",
+        placeholder="e.g., CLAN ANNOUNCEMENT / IMPORTANT UPDATE",
+        default="📢 CLAN ANNOUNCEMENT",
+        max_length=100,
+        required=True
+    )
+    body_input = ui.TextInput(
+        label="Message Content (Supports multi-line)",
+        style=discord.TextStyle.paragraph,
+        placeholder="Write your announcement message here...\nPress Enter for new lines.",
+        max_length=3500,
+        required=True
+    )
+
+    async def on_submit(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+
+        verified_role = interaction.guild.get_role(VERIFIED_ROLE_ID)
+        if not verified_role:
+            await interaction.followup.send("❌ Verified role not found on this server.", ephemeral=True)
+            return
+
+        verified_members = [m for m in verified_role.members if not m.bot]
+        total_targets = len(verified_members)
+
+        if total_targets == 0:
+            await interaction.followup.send("❌ No non-bot members found with the Verified role.", ephemeral=True)
+            return
+
+        embed = discord.Embed(
+            title=self.title_input.value.strip(),
+            description=self.body_input.value.strip(),
+            color=discord.Color.gold(),
+            timestamp=datetime.datetime.now(datetime.timezone.utc)
+        )
+        if interaction.guild.icon:
+            embed.set_thumbnail(url=interaction.guild.icon.url)
+        embed.set_footer(
+            text=f"Sent by {interaction.user.display_name} • {interaction.guild.name}",
+            icon_url=interaction.user.display_avatar.url if interaction.user.display_avatar else None
+        )
+
+        view = DMAnnouncementView(jump_url=SERVER_ANNOUNCEMENT_LINK)
+
+        success_count = 0
+        fail_count = 0
+
+        progress_msg = await interaction.followup.send(
+            f"⏳ **Sending DMs...** `0/{total_targets}` processed (0% complete)",
+            ephemeral=True
+        )
+
+        for idx, member in enumerate(verified_members, start=1):
+            try:
+                await member.send(embed=embed, view=view)
+                success_count += 1
+            except Exception:
+                fail_count += 1
+
+            if idx % 10 == 0 or idx == total_targets:
+                percent = int((idx / total_targets) * 100)
+                filled_blocks = int(percent / 10)
+                bar = "█" * filled_blocks + "░" * (10 - filled_blocks)
+                try:
+                    await progress_msg.edit(
+                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)\n✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
+                    )
+                except Exception:
+                    pass
+
+            await asyncio.sleep(0.5)
+
+        await progress_msg.edit(
+            content=(
+                f"✅ **DM Broadcast Complete!** `[██████████]` 100%\n"
+                f"📨 **Delivered:** `{success_count}` Verified members\n"
+                f"⚠️ **Skipped / DMs Closed:** `{fail_count}`"
+            )
+        )
+
+
 class LineModal(ui.Modal, title="Claim Line Number (Start Only)"):
     line_number_input = ui.TextInput(
         label="Line Number (1–100)",
@@ -369,7 +510,7 @@ class LineModal(ui.Modal, title="Claim Line Number (Start Only)"):
 
 class SimpleJoinButton(ui.Button):
     def __init__(self):
-        super().__init__(label="I'm joining", emoji="✅", style=discord.ButtonStyle.success)
+        super().__init__(label="I'm joining", emoji="✅", style=discord.ButtonStyle.success, row=0)
 
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
@@ -404,7 +545,7 @@ class SimpleJoinButton(ui.Button):
 
 class LineButton(ui.Button):
     def __init__(self):
-        super().__init__(label="Line", emoji="🔢", style=discord.ButtonStyle.secondary)
+        super().__init__(label="Line", emoji="🔢", style=discord.ButtonStyle.secondary, row=0)
 
     async def callback(self, interaction: discord.Interaction):
         if not active_line_check["active"]:
@@ -416,9 +557,11 @@ class LineButton(ui.Button):
 class RaidButtons(ui.View):
     def __init__(self, server_url: str):
         super().__init__(timeout=None)
-        self.add_item(ui.Button(label="Join raid", url=server_url, emoji="⚔️", style=discord.ButtonStyle.link))
+        if server_url.startswith("http://") or server_url.startswith("https://"):
+            self.add_item(ui.Button(label="Join raid", url=server_url, emoji="⚔️", style=discord.ButtonStyle.link, row=0))
         self.add_item(SimpleJoinButton())
         self.add_item(LineButton())
+        self.add_item(UpdateLinkButton())
 
 
 class WatchlistActionView(ui.View):
@@ -450,6 +593,7 @@ class RallyBot(commands.Bot):
         intents = discord.Intents.default()
         intents.message_content = True
         intents.members = True
+        intents.voice_states = True
         super().__init__(command_prefix="!", intents=intents)
 
     async def setup_hook(self):
@@ -459,6 +603,25 @@ class RallyBot(commands.Bot):
         print(f"✅ Synchronized {len(synced)} commands to server 1561357391574868051!")
 
         self.watchlist_loop.start()
+        self.monthly_backup_loop.start()
+
+    @tasks.loop(hours=24)
+    async def monthly_backup_loop(self):
+        """Odešle zálohu bot_data.json 1. den v měsíci přímo tobě do DMs."""
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if now.day == 1:
+            try:
+                owner = self.get_user(BOT_OWNER_ID) or await self.fetch_user(BOT_OWNER_ID)
+                if owner and os.path.exists(DATA_FILE):
+                    with open(DATA_FILE, "rb") as f:
+                        file = discord.File(f, filename="bot_data_backup.json")
+                        await owner.send(
+                            content=f"📦 **Automated Monthly Backup** — `{now.strftime('%B %Y')}` data storage file:",
+                            file=file
+                        )
+                    print("✅ Successfully sent monthly backup JSON to owner DMs.")
+            except Exception as e:
+                print(f"Failed to send monthly backup: {e}")
 
     async def on_member_remove(self, member: discord.Member):
         user_id = member.id
@@ -616,7 +779,6 @@ class RallyBot(commands.Bot):
                                 if u_type != 0:
                                     watchlist[username]["last_spotted"] = f"<t:{now_unix}:R>"
 
-                                # Privacy Fallback for Watchlist
                                 if u_type == 2 and not place_id:
                                     found_j_id = await scan_public_servers_for_player(session, 10449761463, user_id)
                                     if found_j_id:
@@ -667,7 +829,6 @@ class RallyBot(commands.Bot):
                 except Exception as e:
                     print(f"Watchlist loop error for {username}: {type(e).__name__} - {e}")
                 
-                # Stagger requests to avoid Roblox API rate limits
                 await asyncio.sleep(1.5)
 
 
@@ -778,49 +939,15 @@ async def checklistend(interaction: discord.Interaction):
     await interaction.followup.send("✅ Line check closed and deleted successfully!", ephemeral=True)
 
 
-@bot.tree.command(name="dmannc", description="DM a custom text announcement directly to all Verified role members (Admin only)")
+@bot.tree.command(name="dmannc", description="Open a pop-up modal to send a styled DM announcement to all Verified members (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(message="The message text to send to all Verified members")
-async def dmannc(interaction: discord.Interaction, message: str):
-    await interaction.response.defer(ephemeral=True)
-
-    verified_role = interaction.guild.get_role(VERIFIED_ROLE_ID)
-    if not verified_role:
-        await interaction.followup.send("❌ Verified role not found on this server.", ephemeral=True)
-        return
-
-    verified_members = [m for m in verified_role.members if not m.bot]
-    if not verified_members:
-        await interaction.followup.send("❌ No non-bot members found with the Verified role.", ephemeral=True)
-        return
-
-    success_count = 0
-    fail_count = 0
-
-    embed = discord.Embed(
-        title="📢 CLAN ANNOUNCEMENT",
-        description=message,
-        color=discord.Color.blue()
-    )
-    embed.set_footer(text=f"Sent by {interaction.user.display_name}")
-
-    for member in verified_members:
-        try:
-            await member.send(embed=embed)
-            success_count += 1
-            await asyncio.sleep(0.5)
-        except Exception:
-            fail_count += 1
-
-    await interaction.followup.send(
-        f"✅ Announcement sent to **{success_count}** Verified members ({fail_count} failed/DMs closed).",
-        ephemeral=True
-    )
+async def dmannc(interaction: discord.Interaction):
+    await interaction.response.send_modal(DMAnnouncementModal())
 
 
-@bot.tree.command(name="announcement", description="Send an announcement message link directly to DMs of all Verified members (Admin only)")
+@bot.tree.command(name="announcement", description="Forward an existing announcement message and its link directly to DMs of all Verified members (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
-@app_commands.describe(message_link="The Discord message link to broadcast to Verified members")
+@app_commands.describe(message_link="The Discord message link to forward to Verified members")
 async def announcement(interaction: discord.Interaction, message_link: str):
     await interaction.response.defer(ephemeral=True)
 
@@ -854,22 +981,30 @@ async def announcement(interaction: discord.Interaction, message_link: str):
         await interaction.followup.send("❌ No non-bot members found with the Verified role.", ephemeral=True)
         return
 
+    parts = []
+    if target_message.content:
+        parts.append(target_message.content)
+    if target_message.attachments:
+        attachment_urls = "\n".join(att.url for att in target_message.attachments)
+        parts.append(attachment_urls)
+    parts.append(f"🔗 **Original Message:** {message_link.strip()}")
+
+    full_content = "\n\n".join(parts)
+    embeds_to_send = target_message.embeds if target_message.embeds else []
+
     success_count = 0
     fail_count = 0
 
     for member in verified_members:
         try:
-            content_to_send = target_message.content or "📢 **NEW ANNOUNCEMENT**"
-            embeds_to_send = target_message.embeds if target_message.embeds else []
-            
-            await member.send(content=content_to_send, embeds=embeds_to_send)
+            await member.send(content=full_content, embeds=embeds_to_send)
             success_count += 1
             await asyncio.sleep(0.5)
         except Exception:
             fail_count += 1
 
     await interaction.followup.send(
-        f"✅ Announcement sent to **{success_count}** Verified members ({fail_count} failed/DMs closed).",
+        f"✅ Announcement forwarded to **{success_count}** Verified members ({fail_count} failed/DMs closed).",
         ephemeral=True
     )
 
@@ -938,7 +1073,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
         return
 
     link = server_link.strip()
-    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://")):
+    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://") or link.startswith("roqol://")):
         link = "https://" + link
 
     temp_voice = None
@@ -991,12 +1126,10 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
         except Exception as e:
             print(f"Error sending announcement: {e}")
 
-    # Spuštění 3-hodinového odpočtu pro automatický ping
     if guild_id in raid_reminder_tasks:
         raid_reminder_tasks[guild_id].cancel()
     raid_reminder_tasks[guild_id] = asyncio.create_task(raid_three_hour_reminder(guild, raid_id))
 
-    # AUTOMATICKÉ SPUŠTĚNÍ PLNÉHO LINE CHECK EMBEDU
     list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
     if list_channel:
         try:
@@ -1029,7 +1162,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
             pass
 
 
-@bot.tree.command(name="raidend", description="End active raid, delete line check embed, distribute XP with streaks (Admin only)")
+@bot.tree.command(name="raidend", description="End active raid, auto-scan voice channel attendance, distribute XP with streaks (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(mvp="Optional MVP user")
 async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
@@ -1054,6 +1187,16 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
     mins, secs = divmod(int(elapsed.total_seconds()), 60)
     duration_str = f"{mins}m {secs}s"
 
+    # AUTO-SCAN VOICE CHANNEL ATTENDANCE
+    voice_chan_id = raid_data.get("voice_channel_id")
+    if voice_chan_id:
+        v_chan = guild.get_channel(voice_chan_id)
+        if v_chan:
+            for member in v_chan.members:
+                if not member.bot and member.id not in raid_data["responders"]:
+                    raid_data["responders"].append(member.id)
+                    user_joined_counts[member.id] = user_joined_counts.get(member.id, 0) + 1
+
     if active_line_check["active"]:
         active_line_check["active"] = False
         list_channel = guild.get_channel(LINE_LIST_CHANNEL_ID)
@@ -1065,8 +1208,8 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
             except Exception as e:
                 print(f"Could not auto-delete line check on raidend: {e}")
 
-    if raid_data.get("voice_channel_id"):
-        v_chan = guild.get_channel(raid_data["voice_channel_id"])
+    if voice_chan_id:
+        v_chan = guild.get_channel(voice_chan_id)
         if v_chan:
             try:
                 await v_chan.delete(reason="Raid Concluded")
@@ -1119,7 +1262,7 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
 
     embed = discord.Embed(
         title="🏁 RAID CONCLUDED — SUMMARY",
-        description=f"Operation **{raid_data['operation_name']}** has ended.",
+        description=f"Operation **{raid_data['operation_name']}** has ended.\n*(Includes auto-scanned voice attendance)*",
         color=discord.Color.gold(),
     )
     embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
@@ -1279,7 +1422,7 @@ async def testraid(interaction: discord.Interaction, operation_name: str, target
     await interaction.response.defer(ephemeral=True)
 
     link = server_link.strip()
-    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://")):
+    if not (link.startswith("http://") or link.startswith("https://") or link.startswith("roblox://") or link.startswith("roqol://")):
         link = "https://" + link
 
     mock_raid_data = {
@@ -1367,7 +1510,6 @@ async def snipe(interaction: discord.Interaction, username: str):
                 now_unix = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
                 view = None
 
-                # Privacy Fallback for Snipe
                 if user_presence_type in (0, 2) and not place_id:
                     tsb_place_id = 10449761463
                     found_job_id = await scan_public_servers_for_player(session, tsb_place_id, user_id)
@@ -1530,7 +1672,7 @@ async def raidnotifylist(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
-@bot.tree.command(name="myraids", description="Check how many raids you have joined, hosted, XP, and active streak")
+@bot.tree.command(name="myraids", description="Check your raid stats, auto-rank progress, XP multipliers, and streak")
 async def myraids(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     user_id = interaction.user.id
@@ -1542,15 +1684,62 @@ async def myraids(interaction: discord.Interaction):
     verified_info = verified_users.get(user_id)
     v_text = f"Verified as **{verified_info['roblox_name']}**" if verified_info else "Not Verified (`/verify`)"
 
+    # Auto-Rank Calculation based on Joins + XP
+    rank_title = "Recruit 🪖"
+    next_rank_req = 5
+    if joined >= 25:
+        rank_title = "Elite Commander 🌟"
+        next_rank_req = 25
+    elif joined >= 10:
+        rank_title = "Vanguard Veteran 🛡️"
+        next_rank_req = 25
+    elif joined >= 5:
+        rank_title = "Soldier ⚔️"
+        next_rank_req = 10
+
+    progress = min(joined, next_rank_req)
+    bar_filled = int((progress / next_rank_req) * 10)
+    rank_bar = "█" * bar_filled + "░" * (10 - bar_filled)
+
+    # Streak Multiplier breakdown
+    streak_multiplier_pct = min(int(streak * 10), 100)
+
     embed = discord.Embed(
         title=f"👤 Raid Profile: {interaction.user.display_name}",
         color=discord.Color.purple(),
     )
+    if verified_info:
+        async with aiohttp.ClientSession() as session:
+            avatar_url = await get_user_avatar_url(session, verified_info["roblox_id"])
+            if avatar_url:
+                embed.set_thumbnail(url=avatar_url)
+
     embed.add_field(name="🔗 Roblox Status:", value=v_text, inline=False)
+    embed.add_field(name="🎖️ Clan Rank:", value=f"**{rank_title}**\n`[{rank_bar}]` ({joined}/{next_rank_req} raids)", inline=False)
     embed.add_field(name="🛡️ Raids Joined:", value=str(joined), inline=True)
     embed.add_field(name="👑 Raids Hosted:", value=str(hosted), inline=True)
-    embed.add_field(name="🔥 Raid Attendance Streak:", value=f"{streak} Raids in a row{is_loa}", inline=True)
-    embed.add_field(name="⭐ Total XP:", value=f"{xp} XP", inline=True)
+    embed.add_field(name="🔥 Attendance Streak:", value=f"{streak} in a row (+{streak_multiplier_pct}% XP Boost){is_loa}", inline=False)
+    embed.add_field(name="⭐ Total Earned XP:", value=f"{xp} XP", inline=True)
+
+    await interaction.followup.send(embed=embed, ephemeral=True)
+
+
+@bot.tree.command(name="hoststats", description="Show staff raid hosting leaderboard")
+async def hoststats(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True)
+    if not host_counts:
+        await interaction.followup.send("No raid hosting records found yet.", ephemeral=True)
+        return
+
+    sorted_hosts = sorted(host_counts.items(), key=lambda x: x[1], reverse=True)[:10]
+    embed = discord.Embed(title="👑 STAFF HOSTING LEADERBOARD", color=discord.Color.dark_gold())
+    lb_text = ""
+    medals = ["🥇", "🥈", "🥉"]
+    for idx, (user_id, count) in enumerate(sorted_hosts):
+        prefix = medals[idx] if idx < 3 else f"`#{idx+1}`"
+        lb_text += f"{prefix} <@{user_id}> — **{count}** raids hosted\n"
+
+    embed.description = lb_text
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
