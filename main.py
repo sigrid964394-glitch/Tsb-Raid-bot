@@ -165,6 +165,14 @@ async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_i
     return None
 
 
+def get_active_raid():
+    """Helper to fetch the current active raid regardless of guild context (handles DMs too)."""
+    for g_id, raid_data in active_raids.items():
+        if raid_data and raid_data.get("active"):
+            return g_id, raid_data
+    return None, None
+
+
 def build_raid_embed(raid_data: dict) -> discord.Embed:
     start_time_unix = int(raid_data["start_time"].timestamp())
     
@@ -240,10 +248,9 @@ def build_line_check_embed() -> discord.Embed:
 
 
 async def raid_three_hour_reminder(guild: discord.Guild, raid_id: int):
-    """Pravidelné pnutí v oznamovacím kanálu každé 3 hodiny, pokud raid stále běží."""
     try:
         while True:
-            await asyncio.sleep(10800)  # 3 hodiny = 10800 sekund
+            await asyncio.sleep(10800)
             raid_data = active_raids.get(guild.id)
             if not raid_data or not raid_data.get("active") or raid_data.get("raid_id") != raid_id:
                 break
@@ -495,7 +502,7 @@ class LineModal(ui.Modal, title="Claim Line Number (Start Only)"):
 
         active_line_check["lines"][line_num] = author_id
 
-        list_channel = interaction.guild.get_channel(LINE_LIST_CHANNEL_ID)
+        list_channel = interaction.client.get_channel(LINE_LIST_CHANNEL_ID)
         if list_channel and active_line_check["message_id"]:
             try:
                 msg = await list_channel.fetch_message(active_line_check["message_id"])
@@ -513,8 +520,16 @@ class SimpleJoinButton(ui.Button):
 
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
+        
+        # Support both server context and DM context lookups
         guild_id = interaction.guild_id
-        raid_data = active_raids.get(guild_id)
+        raid_data = None
+        
+        if guild_id and guild_id in active_raids:
+            raid_data = active_raids[guild_id]
+        else:
+            # Fallback for DM clicks where interaction.guild_id is None
+            _, raid_data = get_active_raid()
 
         if not raid_data or not raid_data.get("active"):
             await interaction.followup.send("There is no active raid right now.", ephemeral=True)
@@ -570,9 +585,8 @@ class WatchlistActionView(ui.View):
 
 
 async def schedule_user_data_purge(user_id: int):
-    """Počká 48 hodin (2 dny) a pokud se uživatel nevráti, smaže jeho XP, streak a statistiky."""
     try:
-        await asyncio.sleep(172800)  # 48 hodin = 172800 sekund
+        await asyncio.sleep(172800)
         user_xp.pop(user_id, None)
         user_joined_counts.pop(user_id, None)
         user_streaks.pop(user_id, None)
@@ -606,7 +620,6 @@ class RallyBot(commands.Bot):
 
     @tasks.loop(hours=24)
     async def monthly_backup_loop(self):
-        """Odešle zálohu bot_data.json 1. den v měsíci přímo tobě do DMs."""
         now = datetime.datetime.now(datetime.timezone.utc)
         if now.day == 1:
             try:
