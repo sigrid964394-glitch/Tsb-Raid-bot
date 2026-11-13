@@ -944,10 +944,10 @@ async def dmannc(interaction: discord.Interaction):
     await interaction.response.send_modal(DMAnnouncementModal())
 
 
-@bot.tree.command(name="announcement", description="Forward an existing announcement link to all Verified members DMs (Admin only)")
+@bot.tree.command(name="announce", description="Forward an existing announcement link to Verified DMs")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(message_link="The Discord message link to forward to Verified members")
-async def announcement(interaction: discord.Interaction, message_link: str):
+async def announce(interaction: discord.Interaction, message_link: str):
     await interaction.response.defer(ephemeral=True)
 
     pattern = r"https://discord\.com/channels/(\d+)/(\d+)/(\d+)"
@@ -1186,7 +1186,6 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
     mins, secs = divmod(int(elapsed.total_seconds()), 60)
     duration_str = f"{mins}m {secs}s"
 
-    # AUTO-SCAN VOICE CHANNEL ATTENDANCE
     voice_chan_id = raid_data.get("voice_channel_id")
     if voice_chan_id:
         v_chan = guild.get_channel(voice_chan_id)
