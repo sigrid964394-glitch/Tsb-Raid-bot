@@ -310,7 +310,7 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 line_guide_embed = discord.Embed(
                     title="📋 LINE CHECK IS CURRENTLY OPEN!",
                     description=(
-                        f"**1️⃣ View List:** [Raid list]({LINE_LIST_LINK})\n"
+                        f"**1️⃣ View Lineup:** [Raid list]({LINE_LIST_LINK})\n"
                         f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})\n\n"
                         f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!\n"
                         f"**To leave the line:** Use `/removeoffline` to remove yourself if you have to go."
@@ -346,7 +346,6 @@ class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
 
         raid_data["server_link"] = new_link
 
-        # Update announcement embed
         ann_channel = interaction.guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
         msg_id = raid_data.get("message_id")
         if ann_channel and msg_id:
@@ -945,7 +944,7 @@ async def dmannc(interaction: discord.Interaction):
     await interaction.response.send_modal(DMAnnouncementModal())
 
 
-@bot.tree.command(name="announcement", description="Forward an existing announcement message and its link directly to DMs of all Verified members (Admin only)")
+@bot.tree.command(name="announcement", description="Forward an existing announcement link to all Verified members DMs (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 @app_commands.describe(message_link="The Discord message link to forward to Verified members")
 async def announcement(interaction: discord.Interaction, message_link: str):
@@ -1684,7 +1683,6 @@ async def myraids(interaction: discord.Interaction):
     verified_info = verified_users.get(user_id)
     v_text = f"Verified as **{verified_info['roblox_name']}**" if verified_info else "Not Verified (`/verify`)"
 
-    # Auto-Rank Calculation based on Joins + XP
     rank_title = "Recruit 🪖"
     next_rank_req = 5
     if joined >= 25:
@@ -1701,7 +1699,6 @@ async def myraids(interaction: discord.Interaction):
     bar_filled = int((progress / next_rank_req) * 10)
     rank_bar = "█" * bar_filled + "░" * (10 - bar_filled)
 
-    # Streak Multiplier breakdown
     streak_multiplier_pct = min(int(streak * 10), 100)
 
     embed = discord.Embed(
