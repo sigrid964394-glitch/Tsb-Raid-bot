@@ -330,6 +330,200 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
             print(f"Could not update status channel: {e}")
 
 
+async def finalize_raid_conclusion(guild: discord.Guild, mvp_list: list[discord.Member | discord.User] = None) -> discord.Embed | None:
+    """Shared cleanup, XP/streak distribution, and summary generation when ending a raid."""
+    guild_id = guild.id
+    raid_data = active_raids.get(guild_id)
+
+    if not raid_data or not raid_data.get("active"):
+        return None
+
+    raid_data["active"] = False
+
+    if guild_id in raid_reminder_tasks:
+        raid_reminder_tasks[guild_id].cancel()
+        del raid_reminder_tasks[guild_id]
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    elapsed = now - raid_data["start_time"]
+    mins, secs = divmod(int(elapsed.total_seconds()), 60)
+    duration_str = f"{mins}m {secs}s"
+
+    voice_chan_id = raid_data.get("voice_channel_id")
+    if voice_chan_id:
+        v_chan = guild.get_channel(voice_chan_id)
+        if v_chan:
+            for member in v_chan.members:
+                if not member.bot and member.id not in raid_data["responders"]:
+                    raid_data["responders"].append(member.id)
+                    user_joined_counts[member.id] = user_joined_counts.get(member.id, 0) + 1
+
+    if active_line_check["active"]:
+        active_line_check["active"] = False
+        list_channel = guild.get_channel(LINE_LIST_CHANNEL_ID)
+        if list_channel and active_line_check["message_id"]:
+            try:
+                old_l_msg = await list_channel.fetch_message(active_line_check["message_id"])
+                await old_l_msg.delete()
+                active_line_check["message_id"] = None
+            except Exception as e:
+                print(f"Could not auto-delete line check on raid end: {e}")
+
+    if voice_chan_id:
+        v_chan = guild.get_channel(voice_chan_id)
+        if v_chan:
+            try:
+                await v_chan.delete(reason="Raid Concluded")
+            except Exception as e:
+                print(f"Could not delete temp voice channel: {e}")
+
+    ann_msg = announcement_message_ids.get(guild_id)
+    if ann_msg:
+        try:
+            embed = build_raid_embed(raid_data)
+            embed.color = discord.Color.dark_gray()
+            embed.title = "⏹️ RAID HAS ENDED"
+            await ann_msg.edit(content="⏹️ **RAID HAS ENDED**", embed=embed, view=None)
+        except Exception:
+            pass
+
+    try:
+        await update_status_channels(guild, active=False)
+    except Exception as e:
+        print(f"Error updating status channels: {e}")
+
+    responders = raid_data["responders"]
+    if isinstance(responders, dict):
+        responders_list = list(responders.keys())
+    else:
+        responders_list = list(responders)
+
+    xp_awarded_base = 100
+    host_bonus = 150
+    mvp_bonus = 150
+
+    for uid in responders_list:
+        if uid not in loa_records:
+            current_streak = user_streaks.get(uid, 0) + 1
+            user_streaks[uid] = current_streak
+        else:
+            current_streak = user_streaks.get(uid, 0)
+
+        streak_multiplier = min(1.0 + (current_streak * 0.1), 2.0)
+        final_xp = int(xp_awarded_base * streak_multiplier)
+        user_xp[uid] = user_xp.get(uid, 0) + final_xp
+
+    host_id = raid_data["host"].id
+    user_xp[host_id] = user_xp.get(host_id, 0) + host_bonus
+
+    valid_mvps = [m for m in (mvp_list or []) if not m.bot]
+    for m in valid_mvps:
+        user_xp[m.id] = user_xp.get(m.id, 0) + mvp_bonus
+
+    save_data()
+
+    embed = discord.Embed(
+        title="🏁 RAID CONCLUDED — SUMMARY",
+        description=f"Operation **{raid_data['operation_name']}** has ended.\n*(Includes auto-scanned voice attendance)*",
+        color=discord.Color.gold(),
+    )
+    embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
+    embed.add_field(name="👥 Total Participants:", value=str(len(responders_list)), inline=True)
+    embed.add_field(name="👑 Host Bonus:", value=f"<@{host_id}> (+{host_bonus} XP)", inline=True)
+
+    if valid_mvps:
+        mvp_mentions = ", ".join([f"<@{m.id}>" for m in valid_mvps])
+        embed.add_field(name=f"🌟 Raid MVPs (+{mvp_bonus} XP each):", value=mvp_mentions, inline=False)
+
+    return embed
+
+
+class MVPUserSelect(ui.UserSelect):
+    def __init__(self):
+        super().__init__(
+            placeholder="Select up to 5 MVPs (or submit with none selected)...",
+            min_values=0,
+            max_values=5,
+            row=0
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        self.view.selected_mvps = list(self.values)
+        names = ", ".join([m.display_name for m in self.values]) if self.values else "None"
+        await interaction.response.edit_message(
+            content=f"🌟 **Selected MVPs ({len(self.values)}/5):** {names}\nClick **Confirm & End Raid** below to finalize and award XP."
+        )
+
+
+class ConfirmEndRaidButton(ui.Button):
+    def __init__(self):
+        super().__init__(label="Confirm & End Raid", emoji="🏁", style=discord.ButtonStyle.danger, row=1)
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.response.defer(ephemeral=True)
+        guild = interaction.guild
+        if not guild:
+            await interaction.followup.send("❌ Could not resolve server context.", ephemeral=True)
+            return
+
+        raid_data = active_raids.get(guild.id)
+        if not raid_data or not raid_data.get("active"):
+            await interaction.edit_original_response(content="❌ This raid has already ended.", view=None)
+            return
+
+        summary_embed = await finalize_raid_conclusion(guild, mvp_list=self.view.selected_mvps)
+        await interaction.edit_original_response(content="✅ **Raid ended and XP awarded!**", view=None)
+
+        if self.view.prompt_message:
+            try:
+                await self.view.prompt_message.delete()
+            except Exception:
+                pass
+
+        if summary_embed:
+            ann_channel = guild.get_channel(ANNOUNCEMENT_CHANNEL_ID)
+            if ann_channel:
+                await ann_channel.send(embed=summary_embed)
+
+
+class EphemeralMVPSelectorView(ui.View):
+    def __init__(self, prompt_message: discord.Message = None):
+        super().__init__(timeout=300)
+        self.selected_mvps = []
+        self.prompt_message = prompt_message
+        self.add_item(MVPUserSelect())
+        self.add_item(ConfirmEndRaidButton())
+
+
+class MassLeaveLaunchButton(ui.Button):
+    def __init__(self, trigger_author_id: int):
+        super().__init__(label="Select MVPs & End Raid", emoji="🌟", style=discord.ButtonStyle.primary)
+        self.trigger_author_id = trigger_author_id
+
+    async def callback(self, interaction: discord.Interaction):
+        if interaction.user.id != self.trigger_author_id and not interaction.user.guild_permissions.administrator:
+            await interaction.response.send_message("❌ Only the person who triggered Mass Leave or an Admin can select MVPs.", ephemeral=True)
+            return
+
+        raid_data = active_raids.get(interaction.guild_id)
+        if not raid_data or not raid_data.get("active"):
+            await interaction.response.send_message("❌ There is no active raid right now.", ephemeral=True)
+            return
+
+        view = EphemeralMVPSelectorView(prompt_message=interaction.message)
+        await interaction.response.send_message(
+            content="🌟 **Select up to 5 MVPs** from the dropdown below to grant them **+150 extra XP**, then click **Confirm & End Raid**:",
+            view=view,
+            ephemeral=True
+        )
+
+
+class MassLeaveTriggerView(ui.View):
+    def __init__(self, trigger_author_id: int):
+        super().__init__(timeout=600)
+        self.add_item(MassLeaveLaunchButton(trigger_author_id))
+
+
 class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
     link_input = ui.TextInput(
         label="New Private Server Link",
@@ -521,14 +715,12 @@ class SimpleJoinButton(ui.Button):
     async def callback(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
         
-        # Support both server context and DM context lookups
         guild_id = interaction.guild_id
         raid_data = None
         
         if guild_id and guild_id in active_raids:
             raid_data = active_raids[guild_id]
         else:
-            # Fallback for DM clicks where interaction.guild_id is None
             _, raid_data = get_active_raid()
 
         if not raid_data or not raid_data.get("active"):
@@ -674,51 +866,46 @@ class RallyBot(commands.Bot):
             guild_id = message.guild.id
             raid_data = active_raids.get(guild_id)
             
+            # Delete all messages except the first ever sent in the channel AND the message containing 'mass leave'
+            try:
+                all_messages = []
+                async for history_msg in message.channel.history(limit=None, oldest_first=True):
+                    all_messages.append(history_msg)
+                
+                if all_messages:
+                    first_message_id = all_messages[0].id
+                    keep_ids = {first_message_id, message.id}
+                    to_purge = [m for m in all_messages if m.id not in keep_ids]
+
+                    now_utc = datetime.datetime.now(datetime.timezone.utc)
+                    bulk_deletable = [m for m in to_purge if (now_utc - m.created_at).days < 14]
+                    older_messages = [m for m in to_purge if (now_utc - m.created_at).days >= 14]
+
+                    for i in range(0, len(bulk_deletable), 100):
+                        chunk = bulk_deletable[i:i + 100]
+                        if len(chunk) == 1:
+                            await chunk[0].delete()
+                        elif len(chunk) > 1:
+                            await message.channel.delete_messages(chunk)
+
+                    for old_msg in older_messages:
+                        try:
+                            await old_msg.delete()
+                            await asyncio.sleep(0.3)
+                        except Exception:
+                            pass
+            except Exception as e:
+                print(f"Error purging announcement channel: {e}")
+
             if raid_data and raid_data.get("active"):
-                raid_data["active"] = False
-
-                if guild_id in raid_reminder_tasks:
-                    raid_reminder_tasks[guild_id].cancel()
-                    del raid_reminder_tasks[guild_id]
-
-                if raid_data.get("voice_channel_id"):
-                    v_chan = message.guild.get_channel(raid_data["voice_channel_id"])
-                    if v_chan:
-                        try:
-                            await v_chan.delete(reason="Mass Leave triggered raid end")
-                        except Exception:
-                            pass
-
-                if active_line_check["active"]:
-                    active_line_check["active"] = False
-                    list_channel = message.guild.get_channel(LINE_LIST_CHANNEL_ID)
-                    if list_channel and active_line_check["message_id"]:
-                        try:
-                            old_l_msg = await list_channel.fetch_message(active_line_check["message_id"])
-                            await old_l_msg.delete()
-                            active_line_check["message_id"] = None
-                        except Exception:
-                            pass
-
-                await update_status_channels(message.guild, active=False)
-
                 try:
-                    messages_to_delete = []
-                    async for history_msg in message.channel.history(limit=100):
-                        messages_to_delete.append(history_msg)
-                    
-                    if messages_to_delete:
-                        messages_to_delete.sort(key=lambda m: m.created_at)
-                        to_purge = messages_to_delete[1:]
-                        if to_purge:
-                            await message.channel.delete_messages(to_purge)
+                    view = MassLeaveTriggerView(trigger_author_id=message.author.id)
+                    await message.channel.send(
+                        content=f"🚨 **Mass Leave detected!** <@{message.author.id}>, click the button below to select up to **5 MVPs** (+150 XP bonus) and finalize the raid:",
+                        view=view
+                    )
                 except Exception as e:
-                    print(f"Error purging announcement channel: {e}")
-
-                try:
-                    await message.channel.send("🚨 **Mass Leave detected! Raid and Line Check have been automatically terminated.**", delete_after=10)
-                except Exception:
-                    pass
+                    print(f"Error sending MVP selection prompt: {e}")
 
         if message.channel.id == LINE_INPUT_CHANNEL_ID:
             text = message.content.strip().lower()
@@ -1188,101 +1375,10 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
         await interaction.followup.send("No raid is currently active to end.", ephemeral=True)
         return
 
-    raid_data["active"] = False
-
-    if guild_id in raid_reminder_tasks:
-        raid_reminder_tasks[guild_id].cancel()
-        del raid_reminder_tasks[guild_id]
-
-    now = datetime.datetime.now(datetime.timezone.utc)
-    elapsed = now - raid_data["start_time"]
-    mins, secs = divmod(int(elapsed.total_seconds()), 60)
-    duration_str = f"{mins}m {secs}s"
-
-    voice_chan_id = raid_data.get("voice_channel_id")
-    if voice_chan_id:
-        v_chan = guild.get_channel(voice_chan_id)
-        if v_chan:
-            for member in v_chan.members:
-                if not member.bot and member.id not in raid_data["responders"]:
-                    raid_data["responders"].append(member.id)
-                    user_joined_counts[member.id] = user_joined_counts.get(member.id, 0) + 1
-
-    if active_line_check["active"]:
-        active_line_check["active"] = False
-        list_channel = guild.get_channel(LINE_LIST_CHANNEL_ID)
-        if list_channel and active_line_check["message_id"]:
-            try:
-                old_l_msg = await list_channel.fetch_message(active_line_check["message_id"])
-                await old_l_msg.delete()
-                active_line_check["message_id"] = None
-            except Exception as e:
-                print(f"Could not auto-delete line check on raidend: {e}")
-
-    if voice_chan_id:
-        v_chan = guild.get_channel(voice_chan_id)
-        if v_chan:
-            try:
-                await v_chan.delete(reason="Raid Concluded")
-            except Exception as e:
-                print(f"Could not delete temp voice channel: {e}")
-
-    ann_msg = announcement_message_ids.get(guild_id)
-    if ann_msg:
-        try:
-            embed = build_raid_embed(raid_data)
-            embed.color = discord.Color.dark_gray()
-            embed.title = "⏹️ RAID HAS ENDED"
-            await ann_msg.edit(content="⏹️ **RAID HAS ENDED**", embed=embed, view=None)
-        except Exception:
-            pass
-
-    try:
-        await update_status_channels(interaction.guild, active=False)
-    except Exception as e:
-        print(f"Error updating status channels: {e}")
-
-    responders = raid_data["responders"]
-    if isinstance(responders, dict):
-        responders_list = list(responders.keys())
-    else:
-        responders_list = list(responders)
-
-    xp_awarded_base = 100
-    host_bonus = 150
-    mvp_bonus = 150
-
-    for uid in responders_list:
-        if uid not in loa_records:
-            current_streak = user_streaks.get(uid, 0) + 1
-            user_streaks[uid] = current_streak
-        else:
-            current_streak = user_streaks.get(uid, 0)
-
-        streak_multiplier = min(1.0 + (current_streak * 0.1), 2.0)
-        final_xp = int(xp_awarded_base * streak_multiplier)
-        user_xp[uid] = user_xp.get(uid, 0) + final_xp
-
-    host_id = raid_data["host"].id
-    user_xp[host_id] = user_xp.get(host_id, 0) + host_bonus
-
-    if mvp:
-        user_xp[mvp.id] = user_xp.get(mvp.id, 0) + mvp_bonus
-
-    save_data()
-
-    embed = discord.Embed(
-        title="🏁 RAID CONCLUDED — SUMMARY",
-        description=f"Operation **{raid_data['operation_name']}** has ended.\n*(Includes auto-scanned voice attendance)*",
-        color=discord.Color.gold(),
-    )
-    embed.add_field(name="⏱ Total Duration:", value=duration_str, inline=True)
-    embed.add_field(name="👥 Total Participants:", value=str(len(responders_list)), inline=True)
-    embed.add_field(name="👑 Host Bonus:", value=f"<@{host_id}> (+{host_bonus} XP)", inline=True)
-    if mvp:
-        embed.add_field(name="🌟 Raid MVP:", value=f"<@{mvp.id}> (+{mvp_bonus} XP)", inline=True)
-
-    await interaction.followup.send(embed=embed)
+    mvp_list = [mvp] if mvp else []
+    embed = await finalize_raid_conclusion(guild, mvp_list=mvp_list)
+    if embed:
+        await interaction.followup.send(embed=embed)
 
 
 @bot.tree.command(name="setline", description="Admin override: Assign a member directly to a line number")
