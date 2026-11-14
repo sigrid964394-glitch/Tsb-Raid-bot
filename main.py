@@ -176,7 +176,6 @@ def save_data():
 
 
 def award_user_points(user_id: int, amount: int):
-    """Adds/removes Points for a user and records timestamped delta for daily/weekly/monthly leaderboards."""
     current = user_points.get(user_id, 0)
     new_val = max(0, current + amount)
     actual_delta = new_val - current
@@ -189,12 +188,10 @@ def award_user_points(user_id: int, amount: int):
         })
 
 
-# Load stored history on startup
 load_data()
 
 
 def remove_user_from_line(user_id: int) -> bool:
-    """Removes a user from the line and shifts ONLY the people behind their removed spot forward by 1."""
     user_spots = sorted([line for line, uid in active_line_check["lines"].items() if uid == user_id])
     if not user_spots:
         return False
@@ -214,7 +211,6 @@ def remove_user_from_line(user_id: int) -> bool:
 
 
 def place_user_in_line(user_id: int, new_spot: int):
-    """Places or moves a user to `new_spot`."""
     lines = active_line_check["lines"]
     existing_spots = [spot for spot, uid in lines.items() if uid == user_id]
     old_spot = existing_spots[0] if existing_spots else None
@@ -245,7 +241,6 @@ def place_user_in_line(user_id: int, new_spot: int):
 
 
 async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> str | None:
-    """Fetches official Roblox user headshot thumbnail."""
     url = f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png&isCircular=false"
     try:
         async with session.get(url, timeout=5) as resp:
@@ -260,7 +255,6 @@ async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> s
 
 
 async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_id: int, user_id: int) -> str | None:
-    """Public server scanner fallback if user's privacy settings hide Job ID."""
     cursor = ""
     for _ in range(5):
         url = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100&cursor={cursor}"
@@ -283,7 +277,6 @@ async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_i
 
 
 def get_active_raid():
-    """Helper to fetch the current active raid regardless of guild context."""
     for g_id, raid_data in active_raids.items():
         if raid_data and raid_data.get("active"):
             return g_id, raid_data
@@ -383,8 +376,10 @@ def build_line_check_embed() -> discord.Embed:
         color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
     )
 
-    embed.add_field(name="────────── Lines 1–50 ──────────", value="\n".join(col1), inline=True)
-    embed.add_field(name="────────── Lines 51–100 ──────────", value="\n".join(col2), inline=True)
+    embed.add_field(name="────────── Lines 1–50 ──────────", value="
+".join(col1), inline=True)
+    embed.add_field(name="────────── Lines 51–100 ──────────", value="
+".join(col2), inline=True)
 
     status_str = "🟢 **OPEN & ACTIVE**" if active_line_check["active"] else "⏹️ **CLOSED**"
     embed.set_footer(text=f"Total Claimed: {total_filled}/100 • Queue Status: {status_str}")
@@ -433,8 +428,11 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 status_embed = discord.Embed(
                     title="🚨 RAID STATUS: ONGOING",
                     description=(
-                        f"Operation **{raid_data['operation_name']}** is active against **{raid_data['target']}**!\n\n"
-                        f"👉 **Announcements Channel:** <#{ANNOUNCEMENT_CHANNEL_ID}>\n"
+                        f"Operation **{raid_data['operation_name']}** is active against **{raid_data['target']}**!
+
+"
+                        f"👉 **Announcements Channel:** <#{ANNOUNCEMENT_CHANNEL_ID}>
+"
                         f"🌐 **Roblox Server Link:** [Click Here to Join]({raid_data['server_link']})"
                     ),
                     color=discord.Color.green()
@@ -462,9 +460,13 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 line_guide_embed = discord.Embed(
                     title="📋 LINE CHECK IS CURRENTLY OPEN!",
                     description=(
-                        f"**1️⃣ View Lineup:** [Raid list]({LINE_LIST_LINK})\n"
-                        f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})\n\n"
-                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!\n"
+                        f"**1️⃣ View Lineup:** [Raid list]({LINE_LIST_LINK})
+"
+                        f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})
+
+"
+                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!
+"
                         f"**To leave the line:** Use `/removeoffline` to remove yourself if you have to go."
                     ),
                     color=discord.Color.gold()
@@ -597,10 +599,6 @@ async def finalize_raid_conclusion(
     return embed
 
 
-# ==========================================
-# MONTHLY GLOBAL POINTS LEADERBOARD SETUP
-# ==========================================
-
 def build_global_monthly_leaderboard_embed(page: int = 0) -> tuple[discord.Embed, int]:
     now = datetime.datetime.now(datetime.timezone.utc)
     cutoff = (now - datetime.timedelta(days=30)).timestamp()
@@ -618,13 +616,17 @@ def build_global_monthly_leaderboard_embed(page: int = 0) -> tuple[discord.Embed
 
     embed = discord.Embed(
         title="GLOBAL LEADERBOARD",
-        description=f"Combined across every server this bot is in — ranked by **Monthly Points** (Updates monthly).\n\n**Rank {page*per_page+1}–{min(len(sorted_scores), (page+1)*per_page)}**",
+        description=f"Combined across every server this bot is in — ranked by **Monthly Points** (Updates monthly).
+
+**Rank {page*per_page+1}–{min(len(sorted_scores), (page+1)*per_page)}**",
         color=discord.Color.dark_theme(),
         timestamp=now
     )
 
     if not sorted_scores:
-        embed.description += "\n\n*No points recorded for this month yet.*"
+        embed.description += "
+
+*No points recorded for this month yet.*"
         embed.set_footer(text=f"Page 1/1 • Monthly Leaderboard")
         return embed, total_pages
 
@@ -710,7 +712,8 @@ class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
                 print(f"Failed to edit announcement message with new link: {e}")
 
         await update_status_channels(guild, active=True, raid_data=raid_data)
-        await interaction.followup.send(f"✅ Raid server link successfully updated to:\n`{new_link}`", ephemeral=True)
+        await interaction.followup.send(f"✅ Raid server link successfully updated to:
+`{new_link}`", ephemeral=True)
 
 
 class UpdateLinkButton(ui.Button):
@@ -741,7 +744,8 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
     body_input = ui.TextInput(
         label="Message Content (Supports multi-line)",
         style=discord.TextStyle.paragraph,
-        placeholder="Write your announcement message here...\nPress Enter for new lines.",
+        placeholder="Write your announcement message here...
+Press Enter for new lines.",
         max_length=3500,
         required=True
     )
@@ -797,7 +801,8 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
                 bar = "█" * filled_blocks + "░" * (10 - filled_blocks)
                 try:
                     await progress_msg.edit(
-                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)\n✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
+                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)
+✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
                     )
                 except Exception:
                     pass
@@ -806,8 +811,10 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
 
         await progress_msg.edit(
             content=(
-                f"✅ **DM Broadcast Complete!** `[██████████]` 100%\n"
-                f"📨 **Delivered:** `{success_count}` Verified members\n"
+                f"✅ **DM Broadcast Complete!** `[██████████]` 100%
+"
+                f"📨 **Delivered:** `{success_count}` Verified members
+"
                 f"⚠️ **Skipped / DMs Closed:** `{fail_count}`"
             )
         )
@@ -1322,11 +1329,14 @@ async def announce(interaction: discord.Interaction, message_link: str):
     if target_message.content:
         parts.append(target_message.content)
     if target_message.attachments:
-        attachment_urls = "\n".join(att.url for att in target_message.attachments)
+        attachment_urls = "
+".join(att.url for att in target_message.attachments)
         parts.append(attachment_urls)
     parts.append(f"🔗 **Original Message:** {message_link.strip()}")
 
-    full_content = "\n\n".join(parts)
+    full_content = "
+
+".join(parts)
     embeds_to_send = target_message.embeds if target_message.embeds else []
 
     success_count = 0
@@ -1498,7 +1508,6 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
     save_data()
     await update_status_channels(interaction.guild, active=True, raid_data=raid_data)
 
-    # SENDING EXCLUSIVELY TO VERIFIED MEMBERS' DMS (as requested from image 2 layout style)
     verified_role = guild.get_role(VERIFIED_ROLE_ID)
     if verified_role:
         dm_view = RaidButtons(server_url=link, vc_url=vc_url, is_dm=True)
@@ -1507,7 +1516,9 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
                 try:
                     dm_embed = discord.Embed(
                         title="🚨 RAID INITIATED",
-                        description=f"• **Raid on {target}** | **Operation:** {operation_name}\n\nClick below to join instantly:",
+                        description=f"• **Raid on {target}** | **Operation:** {operation_name}
+
+Click below to join instantly:",
                         color=discord.Color.red()
                     )
                     await member.send(embed=dm_embed, view=dm_view)
@@ -1554,11 +1565,17 @@ async def clantags(interaction: discord.Interaction):
         title="🛡️ OFFICIAL CLAN TAGS",
         description=(
             "As you all know, every clan uses tags to fully mark their members. "
-            "Our official clan tags are **SG_** and **HL_**. It's up to you which one you choose!\n\n"
-            "**Examples:**\n"
-            "• `SG_username`\n"
-            "• `(user)fromSG`\n"
-            "• `HL_username`\n"
+            "Our official clan tags are **SG_** and **HL_**. It's up to you which one you choose!
+
+"
+            "**Examples:**
+"
+            "• `SG_username`
+"
+            "• `(user)fromSG`
+"
+            "• `HL_username`
+"
             "• `(user)fromHL`"
         ),
         color=discord.Color.purple()
@@ -1765,7 +1782,8 @@ async def snipe(interaction: discord.Interaction, username: str):
 
                 embed = discord.Embed(title=f"🎯 Snipe Results: {name}", color=discord.Color.orange())
                 if u_type == 2:
-                    embed.description = f"Status: In Game 🎮\nLocation: {game_name}"
+                    embed.description = f"Status: In Game 🎮
+Location: {game_name}"
                     if not job_id and place_id:
                         job_id = await scan_public_servers_for_player(session, place_id, user_id)
                     if job_id and place_id:
