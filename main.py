@@ -421,8 +421,7 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
         timestamp=now
     )
 
-    if get_leaderboard_banner_file() is not None:
-        embed.set_image(url="attachment://leaderboard_banner.jpg")
+    # Removed banner from leaderboard embed
 
     if not sorted_scores:
         embed.description += f"\n\n*No points recorded for this {period_title.lower()} period yet.*"
