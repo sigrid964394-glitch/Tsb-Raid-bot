@@ -302,7 +302,7 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     host_id = raid_data.get("host_id") or (raid_data["host"].id if raid_data.get("host") else 0)
     vc_id = raid_data.get("voice_channel_id")
     vc_line = f"🔊 **Voice Lobby:** <#{vc_id}>\n" if vc_id else ""
-" if vc_id else ""
+" if vc_id else "
 
     embed = discord.Embed(
         title=f"⚔️ RAID — {raid_data['target'].upper()}",
