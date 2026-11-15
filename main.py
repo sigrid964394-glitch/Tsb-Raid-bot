@@ -743,8 +743,7 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
     body_input = ui.TextInput(
         label="Message Content (Supports multi-line)",
         style=discord.TextStyle.paragraph,
-        placeholder="Write your announcement message here...
-Press Enter for new lines.",
+        placeholder="Write your announcement message here...\nPress Enter for new lines.",
         max_length=3500,
         required=True
     )
@@ -800,8 +799,7 @@ Press Enter for new lines.",
                 bar = "█" * filled_blocks + "░" * (10 - filled_blocks)
                 try:
                     await progress_msg.edit(
-                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)
-✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
+                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)\n✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
                     )
                 except Exception:
                     pass
@@ -810,10 +808,8 @@ Press Enter for new lines.",
 
         await progress_msg.edit(
             content=(
-                f"✅ **DM Broadcast Complete!** `[██████████]` 100%
-"
-                f"📨 **Delivered:** `{success_count}` Verified members
-"
+                f"✅ **DM Broadcast Complete!** `[██████████]` 100%\n"
+                f"📨 **Delivered:** `{success_count}` Verified members\n"
                 f"⚠️ **Skipped / DMs Closed:** `{fail_count}`"
             )
         )
@@ -1332,14 +1328,11 @@ async def announce(interaction: discord.Interaction, message_link: str):
     if target_message.content:
         parts.append(target_message.content)
     if target_message.attachments:
-        attachment_urls = "
-".join(att.url for att in target_message.attachments)
+        attachment_urls = "\n".join(att.url for att in target_message.attachments)
         parts.append(attachment_urls)
     parts.append(f"🔗 **Original Message:** {message_link.strip()}")
 
-    full_content = "
-
-".join(parts)
+    full_content = "\n\n".join(parts)
     embeds_to_send = target_message.embeds if target_message.embeds else []
 
     success_count = 0
@@ -1519,9 +1512,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
                 try:
                     dm_embed = discord.Embed(
                         title="🚨 RAID INITIATED",
-                        description=f"• **Raid on {target}** | **Operation:** {operation_name}
-
-Click below to join instantly:",
+                        description=f"• **Raid on {target}** | **Operation:** {operation_name}\n\nClick below to join instantly:",
                         color=discord.Color.red()
                     )
                     await member.send(embed=dm_embed, view=dm_view)
@@ -1569,10 +1560,6 @@ async def leaderboard(interaction: discord.Interaction, period: str = "monthly")
 
 
 @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
-@app_commands.checks.has_permissions(administrator=True)
-async @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
-@app_commands.checks.has_permissions(administrator=True)
-async @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def clantags(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -1793,8 +1780,7 @@ async def snipe(interaction: discord.Interaction, username: str):
 
                 embed = discord.Embed(title=f"🎯 Snipe Results: {name}", color=discord.Color.orange())
                 if u_type == 2:
-                    embed.description = f"Status: In Game 🎮
-Location: {game_name}"
+                    embed.description = f"Status: In Game 🎮\nLocation: {game_name}"
                     if not job_id and place_id:
                         job_id = await scan_public_servers_for_player(session, place_id, user_id)
                     if job_id and place_id:
@@ -1885,9 +1871,7 @@ async def watchlist_cmd(interaction: discord.Interaction):
     for username, data in watchlist.items():
         embed.add_field(
             name=username,
-            value=f"ID: `{data.get('user_id')}`
-Status: `{data.get('last_status')}`
-Last Spotted: {data.get('last_spotted')}",
+            value=f"ID: `{data.get('user_id')}`\nStatus: `{data.get('last_status')}`\nLast Spotted: {data.get('last_spotted')}",
             inline=False
         )
     await interaction.followup.send(embed=embed, ephemeral=True)
