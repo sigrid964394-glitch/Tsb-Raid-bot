@@ -1865,7 +1865,14 @@ async def testraid(interaction: discord.Interaction):
         description="👑 **Host:** TestHost\n🔗 **Private server:** https://roblox.com\n⏰ **When:** Right now",
         color=discord.Color.red()
     )
-    await interaction.followup.send(embed=embed, ephemeral=True)
+    await interaction.followup.send(embed=embed, ephemeral=False)
+    try:
+        await interaction.user.send(
+            content="Here is your test raid preview (sent via DM):",
+            embed=embed
+        )
+    except Exception:
+        pass
 
 
 @bot.tree.command(name="checklineslist", description="Start and post the 1-100 raid line check queue (Authorized roles only)")
