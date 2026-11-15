@@ -345,14 +345,14 @@ def build_line_check_embed() -> discord.Embed:
     embed = discord.Embed(
         title="📋 CLAN RAID LINEUP CHECK",
         description=(
-            "### 📍 Queue Management (1–100)\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"### 📍 Queue Management (1–100)\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
             f"👀 **[View Lineup Channel]({LINE_LIST_LINK})**\n"
             f"✍️ **[Claim Line Spot]({LINE_INPUT_LINK})**\n\n"
-            "**How to claim a spot:**\n"
+            f"**How to claim a spot:**\n"
             f"Type `q(number)` or `line (number)` in <#{LINE_INPUT_CHANNEL_ID}> (e.g., `q12` or `line 5`).\n"
-            "Type `/removeoffline` if you need to step out.\n"
-            "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
+            f"Type `/removeoffline` if you need to step out.\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
         ),
         color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
     )
@@ -519,10 +519,10 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 line_guide_embed = discord.Embed(
                     title="📋 LINE CHECK IS CURRENTLY OPEN!",
                     description=(
-                        "**1️⃣ View Lineup:** [Raid list](https://discord.com/channels/1561357391574868051/1562111061551878215)\n"
-                        "**2️⃣ Claim Line:** [Raid lines](https://discord.com/channels/1561357391574868051/1561357393370153067)\n\n"
-                        f"**How to type:** Simply send `q(number)` or `line (number)` in <#{LINE_INPUT_CHANNEL_ID}> to claim your spot!\n"
-                        "**To leave the line:** Use `/removeoffline` to remove yourself if you have to go."
+                        f"**1️⃣ View Lineup:** [Raid list]({LINE_LIST_LINK})\n"
+                        f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})\n\n"
+                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!\n"
+                        f"**To leave the line:** Use `/removeoffline` to remove yourself if you have to go."
                     ),
                     color=discord.Color.gold()
                 )
@@ -1559,7 +1559,7 @@ async def clantags(interaction: discord.Interaction):
     )
     embed.set_footer(text="Wear your tags with pride • Raid Unity")
 
-    await target_channel.send(content="• @• Agents •", embed=embed)
+    await target_channel.send(embed=embed)
     await interaction.followup.send(f"✅ Clan tags layout posted to <#{target_channel.id}>!", ephemeral=True)
 
 
