@@ -1770,7 +1770,7 @@ async def snipe(interaction: discord.Interaction, username: str):
                     embed.description = f"Status Type: {u_type} (Offline/Website)"
                 await interaction.followup.send(embed=embed, ephemeral=True)
     except Exception as e:
-        await interaction.followup.send(f`❌ Error: {e}`, ephemeral=True)
+        await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
 
 
 @bot.tree.command(name="myraids", description="Check your raid stats, Points, and streak")
