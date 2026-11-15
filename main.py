@@ -394,9 +394,12 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
     total_pages = max(1, (len(sorted_scores) + per_page - 1) // per_page)
     page = max(0, min(page, total_pages - 1))
 
+    start_rank = page * per_page + 1
+    end_rank = min(len(sorted_scores), (page + 1) * per_page)
+
     embed = discord.Embed(
         title=f"🏆 CLAN LEADERBOARD ({period_title.upper()})",
-        description=f"Ranked by **{period_title} Points**.\n\n**Rank {page*per_page+1}–{min(len(sorted_scores), (page+1)*per_page)}**",
+        description=f"Ranked by **{period_title} Points**.\n\n**Rank {start_rank}–{end_rank}**",
         color=discord.Color.gold(),
         timestamp=now
     )
@@ -409,14 +412,17 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
     slice_scores = sorted_scores[page * per_page:(page + 1) * per_page]
     medals = ["🥇", "🥈", "🥉"]
 
+    lines = []
     for idx, (uid, pts) in enumerate(slice_scores):
         absolute_rank = (page * per_page) + idx + 1
         prefix = medals[idx] if absolute_rank <= 3 and page == 0 else f"`#{absolute_rank:02d}`"
         streak = user_streaks.get(uid, 0)
+        raids = user_joined_counts.get(uid, 0)
         
-        field_line = f"{prefix} <@{uid}> — **Points:** `{pts:,}` | **Total Raids:** `{user_joined_counts.get(uid, 0)}` | **Streak:** `{streak}`"
-        embed.add_field(name="", value=field_line, inline=False)
+        line = f"{prefix} <@{uid}> — Points: `{pts:,}` | Raids: `{raids}` | Streak: `{streak}`"
+        lines.append(line)
 
+    embed.add_field(name="", value="\n".join(lines), inline=False)
     embed.set_footer(text=f"Page {page + 1}/{total_pages} • {period_title} Leaderboard")
     return embed, total_pages
 
