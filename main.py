@@ -44,6 +44,9 @@ DATA_FILE = "bot_data.json"
 # Banner URL for Raid Embeds (Set URL string or None)
 RAID_BANNER_URL = None
 
+# Local image file path for Leaderboard Banner (save your Raid Unity image as leaderboard_banner.jpg in the bot folder)
+LEADERBOARD_BANNER_PATH = "leaderboard_banner.jpg"
+
 # Global states
 active_raids = {}
 notification_subscribers = set()
@@ -365,6 +368,12 @@ def build_line_check_embed() -> discord.Embed:
     return embed
 
 
+def get_leaderboard_banner_file() -> discord.File | None:
+    if LEADERBOARD_BANNER_PATH and os.path.exists(LEADERBOARD_BANNER_PATH):
+        return discord.File(LEADERBOARD_BANNER_PATH, filename="leaderboard_banner.jpg")
+    return None
+
+
 def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[discord.Embed, int]:
     now = datetime.datetime.now(datetime.timezone.utc)
     
@@ -398,11 +407,14 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
     end_rank = min(len(sorted_scores), (page + 1) * per_page)
 
     embed = discord.Embed(
-        title=f"🏆 CLAN LEADERBOARD ({period_title.upper()})",
+        title=f"CLAN LEADERBOARD ({period_title.upper()})",
         description=f"Ranked by **{period_title} Points**.\n\n**Rank {start_rank}–{end_rank}**",
-        color=discord.Color.gold(),
+        color=discord.Color.from_rgb(245, 240, 255),
         timestamp=now
     )
+
+    if LEADERBOARD_BANNER_PATH and os.path.exists(LEADERBOARD_BANNER_PATH):
+        embed.set_image(url="attachment://leaderboard_banner.jpg")
 
     if not sorted_scores:
         embed.description += f"\n\n*No points recorded for this {period_title.lower()} period yet.*"
@@ -438,14 +450,14 @@ class LeaderboardView(ui.View):
         self.prev_btn.disabled = (self.page <= 0)
         self.next_btn.disabled = (self.page >= self.total_pages - 1)
 
-    @ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary)
+    @ui.button(label="Previous", style=discord.ButtonStyle.secondary)
     async def prev_btn(self, interaction: discord.Interaction, button: ui.Button):
         self.page = max(0, self.page - 1)
         embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
         self._sync()
         await interaction.response.edit_message(embed=embed, view=self)
 
-    @ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary)
+    @ui.button(label="Next", style=discord.ButtonStyle.secondary)
     async def next_btn(self, interaction: discord.Interaction, button: ui.Button):
         self.page = min(self.total_pages - 1, self.page + 1)
         embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
@@ -700,7 +712,8 @@ class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
                 print(f"Failed to edit announcement message with new link: {e}")
 
         await update_status_channels(guild, active=True, raid_data=raid_data)
-        await interaction.followup.send(f"✅ Raid server link successfully updated to:\n`{new_link}`", ephemeral=True)
+        await interaction.followup.send(f"✅ Raid server link successfully updated to:
+`{new_link}`", ephemeral=True)
 
 
 class UpdateLinkButton(ui.Button):
@@ -731,7 +744,8 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
     body_input = ui.TextInput(
         label="Message Content (Supports multi-line)",
         style=discord.TextStyle.paragraph,
-        placeholder="Write your announcement message here...\nPress Enter for new lines.",
+        placeholder="Write your announcement message here...
+Press Enter for new lines.",
         max_length=3500,
         required=True
     )
@@ -787,7 +801,8 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
                 bar = "█" * filled_blocks + "░" * (10 - filled_blocks)
                 try:
                     await progress_msg.edit(
-                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)\n✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
+                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)
+✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
                     )
                 except Exception:
                     pass
@@ -796,8 +811,10 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
 
         await progress_msg.edit(
             content=(
-                "✅ **DM Broadcast Complete!** `[██████████]` 100%\n"
-                f"📨 **Delivered:** `{success_count}` Verified members\n"
+                f"✅ **DM Broadcast Complete!** `[██████████]` 100%
+"
+                f"📨 **Delivered:** `{success_count}` Verified members
+"
                 f"⚠️ **Skipped / DMs Closed:** `{fail_count}`"
             )
         )
@@ -1316,11 +1333,14 @@ async def announce(interaction: discord.Interaction, message_link: str):
     if target_message.content:
         parts.append(target_message.content)
     if target_message.attachments:
-        attachment_urls = "\n".join(att.url for att in target_message.attachments)
+        attachment_urls = "
+".join(att.url for att in target_message.attachments)
         parts.append(attachment_urls)
     parts.append(f"🔗 **Original Message:** {message_link.strip()}")
 
-    full_content = "\n\n".join(parts)
+    full_content = "
+
+".join(parts)
     embeds_to_send = target_message.embeds if target_message.embeds else []
 
     success_count = 0
@@ -1500,7 +1520,9 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
                 try:
                     dm_embed = discord.Embed(
                         title="🚨 RAID INITIATED",
-                        description=f"• **Raid on {target}** | **Operation:** {operation_name}\n\nClick below to join instantly:",
+                        description=f"• **Raid on {target}** | **Operation:** {operation_name}
+
+Click below to join instantly:",
                         color=discord.Color.red()
                     )
                     await member.send(embed=dm_embed, view=dm_view)
@@ -1540,10 +1562,18 @@ async def leaderboard(interaction: discord.Interaction, period: str = "monthly")
     await interaction.response.defer(ephemeral=False)
     embed, _ = build_leaderboard_embed(period, 0)
     view = LeaderboardView(period=period, page=0)
-    await interaction.followup.send(embed=embed, view=view)
+    banner_file = get_leaderboard_banner_file()
+    if banner_file:
+        await interaction.followup.send(embed=embed, view=view, file=banner_file)
+    else:
+        await interaction.followup.send(embed=embed, view=view)
 
 
 @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+async @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
+@app_commands.checks.has_permissions(administrator=True)
+async @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def clantags(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
@@ -1718,7 +1748,7 @@ async def loa(interaction: discord.Interaction, reason: str):
         "start": now_str
     }
     save_data()
-    await interaction.followup.send("✅ Leave of Absence logged! Your streak is now protected.", ephemeral=True)
+    await interaction.followup.send(f"✅ Leave of Absence logged! Your streak is now protected.", ephemeral=True)
 
 
 @bot.tree.command(name="loaremove", description="Return from Leave of Absence and unfreeze streak")
@@ -1764,7 +1794,8 @@ async def snipe(interaction: discord.Interaction, username: str):
 
                 embed = discord.Embed(title=f"🎯 Snipe Results: {name}", color=discord.Color.orange())
                 if u_type == 2:
-                    embed.description = f"Status: In Game 🎮\nLocation: {game_name}"
+                    embed.description = f"Status: In Game 🎮
+Location: {game_name}"
                     if not job_id and place_id:
                         job_id = await scan_public_servers_for_player(session, place_id, user_id)
                     if job_id and place_id:
@@ -1855,7 +1886,9 @@ async def watchlist_cmd(interaction: discord.Interaction):
     for username, data in watchlist.items():
         embed.add_field(
             name=username,
-            value=f"ID: `{data.get('user_id')}`\nStatus: `{data.get('last_status')}`\nLast Spotted: {data.get('last_spotted')}",
+            value=f"ID: `{data.get('user_id')}`
+Status: `{data.get('last_status')}`
+Last Spotted: {data.get('last_spotted')}",
             inline=False
         )
     await interaction.followup.send(embed=embed, ephemeral=True)
@@ -1964,7 +1997,6 @@ async def raidhistory_cmd(interaction: discord.Interaction):
         )
     await interaction.followup.send(embed=embed, ephemeral=True)
 
-
 @bot.tree.command(name="rally", description="Launch an emergency rally ping and create temp voice lobby (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def rally(interaction: discord.Interaction):
@@ -2046,7 +2078,11 @@ async def globalleaderboard(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=False)
     embed, _ = build_leaderboard_embed("monthly", 0)
     view = LeaderboardView(period="monthly", page=0)
-    await interaction.followup.send(embed=embed, view=view)
+    banner_file = get_leaderboard_banner_file()
+    if banner_file:
+        await interaction.followup.send(embed=embed, view=view, file=banner_file)
+    else:
+        await interaction.followup.send(embed=embed, view=view)
 
 
 bot.run(TOKEN)
