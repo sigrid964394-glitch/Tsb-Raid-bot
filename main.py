@@ -302,30 +302,19 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
     host_id = raid_data.get("host_id") or (raid_data["host"].id if raid_data.get("host") else 0)
     vc_id = raid_data.get("voice_channel_id")
     vc_line = f"🔊 **Voice Lobby:** <#{vc_id}>\n" if vc_id else ""
-" if vc_id else "
 
     embed = discord.Embed(
         title=f"⚔️ RAID — {raid_data['target'].upper()}",
         description=(
-            f"👑 **Host:** <@{host_id}>
-"
-            f"🎯 **Target:** {raid_data['target']}
-"
-            f"🔗 **Private server:** {raid_data['server_link']}
-"
+            f"👑 **Host:** <@{host_id}>\n"
+            f"🎯 **Target:** {raid_data['target']}\n"
+            f"🔗 **Private server:** {raid_data['server_link']}\n"
             f"{vc_line}"
-            f"⏰ **When:** <t:{start_time_unix}:R>
-
-"
-            f"Click “**⚔️ Join raid**” to join the server directly!
-"
-            f"Click “**✅ I'm joining**” to claim **+1 Point** and add yourself to the roster!
-"
-            f"⚠️ *Use the 'Line' button ONLY at the very start. Otherwise, use <#{RAID_LINES_CHANNEL_ID}>.*
-
-"
-            f"✅ **Joining ({total_count})**
-"
+            f"⏰ **When:** <t:{start_time_unix}:R>\n\n"
+            f"Click “**⚔️ Join raid**” to join the server directly!\n"
+            f"Click “**✅ I'm joining**” to claim **+1 Point** and add yourself to the roster!\n"
+            f"⚠️ *Use the 'Line' button ONLY at the very start. Otherwise, use <#{RAID_LINES_CHANNEL_ID}>.*\n\n"
+            f"✅ **Joining ({total_count})**\n"
             f"{members_mentions}"
         ),
         color=discord.Color.red(),
