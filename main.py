@@ -712,8 +712,7 @@ class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
                 print(f"Failed to edit announcement message with new link: {e}")
 
         await update_status_channels(guild, active=True, raid_data=raid_data)
-        await interaction.followup.send(f"✅ Raid server link successfully updated to:
-`{new_link}`", ephemeral=True)
+        await interaction.followup.send(f"✅ Raid server link successfully updated to:\n`{new_link}`", ephemeral=True)
 
 
 class UpdateLinkButton(ui.Button):
