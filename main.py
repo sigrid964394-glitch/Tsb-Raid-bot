@@ -1578,9 +1578,15 @@ async def clantags(interaction: discord.Interaction):
         ),
         color=discord.Color.purple()
     )
+    if LEADERBOARD_BANNER_PATH and os.path.exists(LEADERBOARD_BANNER_PATH):
+        embed.set_image(url="attachment://leaderboard_banner.jpg")
     embed.set_footer(text="Wear your tags with pride • Raid Unity")
 
-    await target_channel.send(embed=embed)
+    banner_file = get_leaderboard_banner_file()
+    if banner_file:
+        await target_channel.send(embed=embed, file=banner_file)
+    else:
+        await target_channel.send(embed=embed)
     await interaction.followup.send(f"✅ Clan tags layout posted to <#{target_channel.id}>!", ephemeral=True)
 
 
