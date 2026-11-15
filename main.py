@@ -410,12 +410,11 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
         return embed, total_pages
 
     slice_scores = sorted_scores[page * per_page:(page + 1) * per_page]
-    medals = ["🥇", "🥈", "🥉"]
 
     lines = []
     for idx, (uid, pts) in enumerate(slice_scores):
         absolute_rank = (page * per_page) + idx + 1
-        prefix = medals[idx] if absolute_rank <= 3 and page == 0 else f"`#{absolute_rank:02d}`"
+        prefix = f"`#{absolute_rank:02d}`"
         streak = user_streaks.get(uid, 0)
         raids = user_joined_counts.get(uid, 0)
         
