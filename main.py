@@ -44,8 +44,9 @@ DATA_FILE = "bot_data.json"
 # Banner URL for Raid Embeds (Set URL string or None)
 RAID_BANNER_URL = None
 
-# Local image file path for Leaderboard Banner (save your Raid Unity image as leaderboard_banner.jpg in the bot folder)
-LEADERBOARD_BANNER_PATH = "leaderboard_banner.jpg"
+# Local image file path for Leaderboard & Clan Tags Banner (save your Raid Unity image as leaderboard_banner.jpg in the bot folder)
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+LEADERBOARD_BANNER_PATH = os.path.join(BASE_DIR, "leaderboard_banner.jpg")
 
 # Global states
 active_raids = {}
@@ -369,8 +370,15 @@ def build_line_check_embed() -> discord.Embed:
 
 
 def get_leaderboard_banner_file() -> discord.File | None:
-    if LEADERBOARD_BANNER_PATH and os.path.exists(LEADERBOARD_BANNER_PATH):
-        return discord.File(LEADERBOARD_BANNER_PATH, filename="leaderboard_banner.jpg")
+    for candidate in (
+        LEADERBOARD_BANNER_PATH,
+        os.path.join(BASE_DIR, "leaderboard_banner.png"),
+        os.path.join(BASE_DIR, "leaderboard_banner.jpeg"),
+        "leaderboard_banner.jpg",
+        "leaderboard_banner.png",
+    ):
+        if candidate and os.path.exists(candidate):
+            return discord.File(candidate, filename="leaderboard_banner.jpg")
     return None
 
 
@@ -413,7 +421,7 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
         timestamp=now
     )
 
-    if LEADERBOARD_BANNER_PATH and os.path.exists(LEADERBOARD_BANNER_PATH):
+    if get_leaderboard_banner_file() is not None:
         embed.set_image(url="attachment://leaderboard_banner.jpg")
 
     if not sorted_scores:
@@ -1578,11 +1586,11 @@ async def clantags(interaction: discord.Interaction):
         ),
         color=discord.Color.purple()
     )
-    if LEADERBOARD_BANNER_PATH and os.path.exists(LEADERBOARD_BANNER_PATH):
+    banner_file = get_leaderboard_banner_file()
+    if banner_file:
         embed.set_image(url="attachment://leaderboard_banner.jpg")
     embed.set_footer(text="Wear your tags with pride • Raid Unity")
 
-    banner_file = get_leaderboard_banner_file()
     if banner_file:
         await target_channel.send(embed=embed, file=banner_file)
     else:
