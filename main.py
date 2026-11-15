@@ -301,31 +301,20 @@ def build_raid_embed(raid_data: dict) -> discord.Embed:
 
     host_id = raid_data.get("host_id") or (raid_data["host"].id if raid_data.get("host") else 0)
     vc_id = raid_data.get("voice_channel_id")
-    vc_line = f"🔊 **Voice Lobby:** <#{vc_id}>
-" if vc_id else ""
+    vc_line = f"🔊 **Voice Lobby:** <#{vc_id}>\n" if vc_id else ""
 
     embed = discord.Embed(
         title=f"⚔️ RAID — {raid_data['target'].upper()}",
         description=(
-            f"👑 **Host:** <@{host_id}>
-"
-            f"🎯 **Target:** {raid_data['target']}
-"
-            f"🔗 **Private server:** {raid_data['server_link']}
-"
+            f"👑 **Host:** <@{host_id}>\n"
+            f"🎯 **Target:** {raid_data['target']}\n"
+            f"🔗 **Private server:** {raid_data['server_link']}\n"
             f"{vc_line}"
-            f"⏰ **When:** <t:{start_time_unix}:R>
-
-"
-            f"Click “**⚔️ Join raid**” to join the server directly!
-"
-            f"Click “**✅ I'm joining**” to claim **+1 Point** and add yourself to the roster!
-"
-            f"⚠️ *Use the 'Line' button ONLY at the very start. Otherwise, use <#{RAID_LINES_CHANNEL_ID}>.*
-
-"
-            f"✅ **Joining ({total_count})**
-"
+            f"⏰ **When:** <t:{start_time_unix}:R>\n\n"
+            f"Click “**⚔️ Join raid**” to join the server directly!\n"
+            f"Click “**✅ I'm joining**” to claim **+1 Point** and add yourself to the roster!\n"
+            f"⚠️ *Use the 'Line' button ONLY at the very start. Otherwise, use <#{RAID_LINES_CHANNEL_ID}>.*\n\n"
+            f"✅ **Joining ({total_count})**\n"
             f"{members_mentions}"
         ),
         color=discord.Color.red(),
@@ -356,34 +345,108 @@ def build_line_check_embed() -> discord.Embed:
     embed = discord.Embed(
         title="📋 CLAN RAID LINEUP CHECK",
         description=(
-            f"### 📍 Queue Management (1–100)
-"
-            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-"
-            f"👀 **[View Lineup Channel]({LINE_LIST_LINK})**
-"
-            f"✍️ **[Claim Line Spot]({LINE_INPUT_LINK})**
-
-"
-            f"**How to claim a spot:**
-"
-            f"Type `q(number)` or `line (number)` in <#{LINE_INPUT_CHANNEL_ID}> (e.g., `q12` or `line 5`).
-"
-            f"Type `/removeoffline` if you need to step out.
-"
+            f"### 📍 Queue Management (1–100)\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"👀 **[View Lineup Channel]({LINE_LIST_LINK})**\n"
+            f"✍️ **[Claim Line Spot]({LINE_INPUT_LINK})**\n\n"
+            f"**How to claim a spot:**\n"
+            f"Type `q(number)` or `line (number)` in <#{LINE_INPUT_CHANNEL_ID}> (e.g., `q12` or `line 5`).\n"
+            f"Type `/removeoffline` if you need to step out.\n"
             f"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
         ),
         color=discord.Color.gold() if active_line_check["active"] else discord.Color.dark_gray()
     )
 
-    embed.add_field(name="────────── Lines 1–50 ──────────", value="
-".join(col1), inline=True)
-    embed.add_field(name="────────── Lines 51–100 ──────────", value="
-".join(col2), inline=True)
+    embed.add_field(name="────────── Lines 1–50 ──────────", value="\n".join(col1), inline=True)
+    embed.add_field(name="────────── Lines 51–100 ──────────", value="\n".join(col2), inline=True)
 
     status_str = "🟢 **OPEN & ACTIVE**" if active_line_check["active"] else "⏹️ **CLOSED**"
     embed.set_footer(text=f"Total Claimed: {total_filled}/100 • Queue Status: {status_str}")
     return embed
+
+
+# --- LEADERBOARD BUILDER WITH PERIOD SUPPORT ---
+def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[discord.Embed, int]:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    
+    scores = {}
+    period_title = "Monthly"
+    
+    if period == "weekly":
+        cutoff = (now - datetime.timedelta(days=7)).timestamp()
+        period_title = "Weekly"
+        for entry in points_history:
+            if entry.get("ts", 0) >= cutoff:
+                uid = entry["uid"]
+                scores[uid] = scores.get(uid, 0) + entry["amount"]
+    elif period == "alltime":
+        period_title = "All-Time"
+        scores = dict(user_points)
+    else: # default monthly
+        cutoff = (now - datetime.timedelta(days=30)).timestamp()
+        period_title = "Monthly"
+        for entry in points_history:
+            if entry.get("ts", 0) >= cutoff:
+                uid = entry["uid"]
+                scores[uid] = scores.get(uid, 0) + entry["amount"]
+
+    sorted_scores = sorted(scores.items(), key=lambda x: x[1], reverse=True)
+    per_page = 6
+    total_pages = max(1, (len(sorted_scores) + per_page - 1) // per_page)
+    page = max(0, min(page, total_pages - 1))
+
+    embed = discord.Embed(
+        title=f"🏆 CLAN LEADERBOARD ({period_title.upper()})",
+        description=f"Ranked by **{period_title} Points**.\n\n**Rank {page*per_page+1}–{min(len(sorted_scores), (page+1)*per_page)}**",
+        color=discord.Color.gold(),
+        timestamp=now
+    )
+
+    if not sorted_scores:
+        embed.description += f"\n\n*No points recorded for this {period_title.lower()} period yet.*"
+        embed.set_footer(text=f"Page 1/1 • {period_title} Leaderboard")
+        return embed, total_pages
+
+    slice_scores = sorted_scores[page * per_page:(page + 1) * per_page]
+    medals = ["🥇", "🥈", "🥉"]
+
+    for idx, (uid, pts) in enumerate(slice_scores):
+        absolute_rank = (page * per_page) + idx + 1
+        prefix = medals[idx] if absolute_rank <= 3 and page == 0 else f"`#{absolute_rank:02d}`"
+        streak = user_streaks.get(uid, 0)
+        
+        field_line = f"{prefix} <@{uid}> — **Points:** `{pts:,}` | **Total Raids:** `{user_joined_counts.get(uid, 0)}` | **Streak:** `{streak}`"
+        embed.add_field(name="", value=field_line, inline=False)
+
+    embed.set_footer(text=f"Page {page + 1}/{total_pages} • {period_title} Leaderboard")
+    return embed, total_pages
+
+
+class LeaderboardView(ui.View):
+    def __init__(self, period: str = "monthly", page: int = 0):
+        super().__init__(timeout=180)
+        self.period = period
+        self.page = page
+        _, self.total_pages = build_leaderboard_embed(self.period, self.page)
+        self._sync()
+
+    def _sync(self):
+        self.prev_btn.disabled = (self.page <= 0)
+        self.next_btn.disabled = (self.page >= self.total_pages - 1)
+
+    @ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary)
+    async def prev_btn(self, interaction: discord.Interaction, button: ui.Button):
+        self.page = max(0, self.page - 1)
+        embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
+        self._sync()
+        await interaction.response.edit_message(embed=embed, view=self)
+
+    @ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary)
+    async def next_btn(self, interaction: discord.Interaction, button: ui.Button):
+        self.page = min(self.total_pages - 1, self.page + 1)
+        embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
+        self._sync()
+        await interaction.response.edit_message(embed=embed, view=self)
 
 
 async def raid_three_hour_reminder(guild: discord.Guild, raid_id: int):
@@ -428,11 +491,8 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 status_embed = discord.Embed(
                     title="🚨 RAID STATUS: ONGOING",
                     description=(
-                        f"Operation **{raid_data['operation_name']}** is active against **{raid_data['target']}**!
-
-"
-                        f"👉 **Announcements Channel:** <#{ANNOUNCEMENT_CHANNEL_ID}>
-"
+                        f"Operation **{raid_data['operation_name']}** is active against **{raid_data['target']}**!\n\n"
+                        f"👉 **Announcements Channel:** <#{ANNOUNCEMENT_CHANNEL_ID}>\n"
                         f"🌐 **Roblox Server Link:** [Click Here to Join]({raid_data['server_link']})"
                     ),
                     color=discord.Color.green()
@@ -460,13 +520,9 @@ async def update_status_channels(guild: discord.Guild, active: bool, raid_data=N
                 line_guide_embed = discord.Embed(
                     title="📋 LINE CHECK IS CURRENTLY OPEN!",
                     description=(
-                        f"**1️⃣ View Lineup:** [Raid list]({LINE_LIST_LINK})
-"
-                        f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})
-
-"
-                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!
-"
+                        f"**1️⃣ View Lineup:** [Raid list]({LINE_LIST_LINK})\n"
+                        f"**2️⃣ Claim Line:** [Raid lines]({LINE_INPUT_LINK})\n\n"
+                        f"**How to type:** Simply send `q(number)` or `line (number)` in [Raid lines]({LINE_INPUT_LINK}) to claim your spot!\n"
                         f"**To leave the line:** Use `/removeoffline` to remove yourself if you have to go."
                     ),
                     color=discord.Color.gold()
@@ -599,78 +655,6 @@ async def finalize_raid_conclusion(
     return embed
 
 
-def build_global_monthly_leaderboard_embed(page: int = 0) -> tuple[discord.Embed, int]:
-    now = datetime.datetime.now(datetime.timezone.utc)
-    cutoff = (now - datetime.timedelta(days=30)).timestamp()
-
-    monthly_scores = {}
-    for entry in points_history:
-        if entry.get("ts", 0) >= cutoff:
-            uid = entry["uid"]
-            monthly_scores[uid] = monthly_scores.get(uid, 0) + entry["amount"]
-
-    sorted_scores = sorted(monthly_scores.items(), key=lambda x: x[1], reverse=True)
-    per_page = 6
-    total_pages = max(1, (len(sorted_scores) + per_page - 1) // per_page)
-    page = max(0, min(page, total_pages - 1))
-
-    embed = discord.Embed(
-        title="GLOBAL LEADERBOARD",
-        description=f"Combined across every server this bot is in — ranked by **Monthly Points** (Updates monthly).
-
-**Rank {page*per_page+1}–{min(len(sorted_scores), (page+1)*per_page)}**",
-        color=discord.Color.dark_theme(),
-        timestamp=now
-    )
-
-    if not sorted_scores:
-        embed.description += "
-
-*No points recorded for this month yet.*"
-        embed.set_footer(text=f"Page 1/1 • Monthly Leaderboard")
-        return embed, total_pages
-
-    slice_scores = sorted_scores[page * per_page:(page + 1) * per_page]
-    medals = ["🥇", "🥈", "🥉"]
-
-    for idx, (uid, pts) in enumerate(slice_scores):
-        absolute_rank = (page * per_page) + idx + 1
-        prefix = medals[idx] if absolute_rank <= 3 and page == 0 else f"`#{absolute_rank:02d}`"
-        streak = user_streaks.get(uid, 0)
-        
-        field_line = f"{prefix} <@{uid}> — **Points:** `{pts:,}` | **Total Raids:** `{user_joined_counts.get(uid, 0)}` | **Streak:** `{streak}`"
-        embed.add_field(name="", value=field_line, inline=False)
-
-    embed.set_footer(text=f"Page {page + 1}/{total_pages} • Updates Monthly automatically")
-    return embed, total_pages
-
-
-class GlobalLeaderboardView(ui.View):
-    def __init__(self, page: int = 0):
-        super().__init__(timeout=180)
-        self.page = page
-        _, self.total_pages = build_global_monthly_leaderboard_embed(self.page)
-        self._sync()
-
-    def _sync(self):
-        self.prev_btn.disabled = (self.page <= 0)
-        self.next_btn.disabled = (self.page >= self.total_pages - 1)
-
-    @ui.button(label="Previous", emoji="⬅️", style=discord.ButtonStyle.secondary)
-    async def prev_btn(self, interaction: discord.Interaction, button: ui.Button):
-        self.page = max(0, self.page - 1)
-        embed, self.total_pages = build_global_monthly_leaderboard_embed(self.page)
-        self._sync()
-        await interaction.response.edit_message(embed=embed, view=self)
-
-    @ui.button(label="Next", emoji="➡️", style=discord.ButtonStyle.secondary)
-    async def next_btn(self, interaction: discord.Interaction, button: ui.Button):
-        self.page = min(self.total_pages - 1, self.page + 1)
-        embed, self.total_pages = build_global_monthly_leaderboard_embed(self.page)
-        self._sync()
-        await interaction.response.edit_message(embed=embed, view=self)
-
-
 class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
     link_input = ui.TextInput(
         label="New Private Server Link",
@@ -712,8 +696,7 @@ class UpdateLinkModal(ui.Modal, title="Update Raid Private Server Link"):
                 print(f"Failed to edit announcement message with new link: {e}")
 
         await update_status_channels(guild, active=True, raid_data=raid_data)
-        await interaction.followup.send(f"✅ Raid server link successfully updated to:
-`{new_link}`", ephemeral=True)
+        await interaction.followup.send(f"✅ Raid server link successfully updated to:\n`{new_link}`", ephemeral=True)
 
 
 class UpdateLinkButton(ui.Button):
@@ -744,8 +727,7 @@ class DMAnnouncementModal(ui.Modal, title="Send Direct DM Announcement"):
     body_input = ui.TextInput(
         label="Message Content (Supports multi-line)",
         style=discord.TextStyle.paragraph,
-        placeholder="Write your announcement message here...
-Press Enter for new lines.",
+        placeholder="Write your announcement message here...\nPress Enter for new lines.",
         max_length=3500,
         required=True
     )
@@ -801,8 +783,7 @@ Press Enter for new lines.",
                 bar = "█" * filled_blocks + "░" * (10 - filled_blocks)
                 try:
                     await progress_msg.edit(
-                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)
-✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
+                        content=f"⏳ **Sending DMs...** `[{bar}]` `{idx}/{total_targets}` ({percent}%)\n✅ Delivered: `{success_count}` | ❌ Failed/Closed: `{fail_count}`"
                     )
                 except Exception:
                     pass
@@ -811,10 +792,8 @@ Press Enter for new lines.",
 
         await progress_msg.edit(
             content=(
-                f"✅ **DM Broadcast Complete!** `[██████████]` 100%
-"
-                f"📨 **Delivered:** `{success_count}` Verified members
-"
+                f"✅ **DM Broadcast Complete!** `[██████████]` 100%\n"
+                f"📨 **Delivered:** `{success_count}` Verified members\n"
                 f"⚠️ **Skipped / DMs Closed:** `{fail_count}`"
             )
         )
@@ -1329,14 +1308,11 @@ async def announce(interaction: discord.Interaction, message_link: str):
     if target_message.content:
         parts.append(target_message.content)
     if target_message.attachments:
-        attachment_urls = "
-".join(att.url for att in target_message.attachments)
+        attachment_urls = "\n".join(att.url for att in target_message.attachments)
         parts.append(attachment_urls)
     parts.append(f"🔗 **Original Message:** {message_link.strip()}")
 
-    full_content = "
-
-".join(parts)
+    full_content = "\n\n".join(parts)
     embeds_to_send = target_message.embeds if target_message.embeds else []
 
     success_count = 0
@@ -1516,9 +1492,7 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
                 try:
                     dm_embed = discord.Embed(
                         title="🚨 RAID INITIATED",
-                        description=f"• **Raid on {target}** | **Operation:** {operation_name}
-
-Click below to join instantly:",
+                        description=f"• **Raid on {target}** | **Operation:** {operation_name}\n\nClick below to join instantly:",
                         color=discord.Color.red()
                     )
                     await member.send(embed=dm_embed, view=dm_view)
@@ -1547,14 +1521,22 @@ async def raidend(interaction: discord.Interaction, mvp: discord.Member = None):
         await interaction.followup.send(embed=embed)
 
 
-@bot.tree.command(name="globalleaderboard", description="Display the monthly global points leaderboard")
-async def globalleaderboard(interaction: discord.Interaction):
+# --- LEADERBOARD COMMAND WITH PERIOD OPTION ---
+@bot.tree.command(name="leaderboard", description="Display clan points leaderboard (Monthly, Weekly, or All-Time)")
+@app_commands.describe(period="Choose leaderboard timeframe")
+@app_commands.choices(period=[
+    app_commands.Choice(name="Monthly (Default)", value="monthly"),
+    app_commands.Choice(name="Weekly", value="weekly"),
+    app_commands.Choice(name="All-Time", value="alltime")
+])
+async def leaderboard(interaction: discord.Interaction, period: str = "monthly"):
     await interaction.response.defer(ephemeral=False)
-    embed, _ = build_global_monthly_leaderboard_embed(0)
-    view = GlobalLeaderboardView(page=0)
+    embed, _ = build_leaderboard_embed(period, 0)
+    view = LeaderboardView(period=period, page=0)
     await interaction.followup.send(embed=embed, view=view)
 
 
+# --- CLAN TAGS COMMAND ---
 @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def clantags(interaction: discord.Interaction):
@@ -1565,17 +1547,11 @@ async def clantags(interaction: discord.Interaction):
         title="🛡️ OFFICIAL CLAN TAGS",
         description=(
             "As you all know, every clan uses tags to fully mark their members. "
-            "Our official clan tags are **SG_** and **HL_**. It's up to you which one you choose!
-
-"
-            "**Examples:**
-"
-            "• `SG_username`
-"
-            "• `(user)fromSG`
-"
-            "• `HL_username`
-"
+            "Our official clan tags are **SG_** and **HL_**. It's up to you which one you choose!\n\n"
+            "**Examples:**\n"
+            "• `SG_username`\n"
+            "• `(user)fromSG`\n"
+            "• `HL_username`\n"
             "• `(user)fromHL`"
         ),
         color=discord.Color.purple()
@@ -1782,8 +1758,7 @@ async def snipe(interaction: discord.Interaction, username: str):
 
                 embed = discord.Embed(title=f"🎯 Snipe Results: {name}", color=discord.Color.orange())
                 if u_type == 2:
-                    embed.description = f"Status: In Game 🎮
-Location: {game_name}"
+                    embed.description = f"Status: In Game 🎮\nLocation: {game_name}"
                     if not job_id and place_id:
                         job_id = await scan_public_servers_for_player(session, place_id, user_id)
                     if job_id and place_id:
@@ -1795,7 +1770,7 @@ Location: {game_name}"
                     embed.description = f"Status Type: {u_type} (Offline/Website)"
                 await interaction.followup.send(embed=embed, ephemeral=True)
     except Exception as e:
-        await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+        await interaction.followup.send(f`❌ Error: {e}`, ephemeral=True)
 
 
 @bot.tree.command(name="myraids", description="Check your raid stats, Points, and streak")
