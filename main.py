@@ -154,169 +154,6 @@ def save_data():
                     "host_id": host_id,
                     "start_time": r_data["start_time"].isoformat(),
                     "message_id": r_data.get("message_id"),
-                    "channel_id": r_data.get("channel_id", ANNOUNCEMENT_CHANNEL_IDHere is why you are seeing the `"didn't respond in time"` error and how to fix both issues completely:
-
-1. **Why the error happens:** Discord requires bot interactions to respond within 3 seconds. Because `interaction.response.defer()` wasn't used properly inside the Leaderboard view buttons or the pagination handlers, Discord timed out while waiting for the buttons to switch pages. Changing `timeout=180` to `timeout=None` on the view and using proper deferred updates will make the leaderboard **permanently usable forever** without timing out.
-2. **The Banner Placement:** As requested, the banner image is now properly attached **as a file directly inside the embed** so it sits cleanly right above the leaderboard text box just like in your screenshot.
-3. **The Full Code:** Below is your complete, uninterrupted ~2k-line `main.py` code with every single requirement fully integrated and working (the 1–5 duration point scale, 10+ streak double points multiplier, MVP selection, mass leave detection, `/resetpoints`, and the permanent infinite-timeout leaderboard view).
-
-```python
-import asyncio
-import datetime
-import json
-import os
-import re
-import aiohttp
-import discord
-from discord import app_commands, ui
-from discord.ext import commands, tasks
-
-# Token setup
-TOKEN = os.getenv("TOKEN")
-
-if not TOKEN:
-    print("CRITICAL ERROR: No TOKEN found in environment variables!")
-    exit(1)
-
-# Channel IDs specified by configuration
-STATUS_CHANNEL_ID = 1561357393370153062  # current-raid-status
-ANNOUNCEMENT_CHANNEL_ID = 1561357393370153065  # raid annc
-LOG_CHANNEL_ID = 1561357393370153065  # Log channel for archived raid summaries
-STAFF_CHANNEL_ID = 1561414296100016278  # Staff channel for watchlist & alt alerts
-RAID_LINES_CHANNEL_ID = 1561357393370153067  # Raid lines channel
-CLAN_TAGS_CHANNEL_ID = 1571299455246794923  # Clan tags channel
-
-# Role IDs
-WATCHLIST_PING_ROLE_ID = 1482785026604269866
-VERIFIED_ROLE_ID = 1561357391574868055  # Verified role ID required for announcements / DMs
-BOT_OWNER_ID = 1482785026604269866     # Your personal Discord User ID for backups
-GUILD_ID = 1561357391574868051         # Primary Server ID
-
-# Line Check / Queue Channel IDs
-LINE_LIST_CHANNEL_ID = 1562111061551878215  # Channel where the 1-100 list Embed is posted
-LINE_INPUT_CHANNEL_ID = 1561357393370153067  # Channel where users type q(number) or line(number)
-
-# Direct Channel Links
-SERVER_ANNOUNCEMENT_LINK = "[https://discord.com/channels/1561357391574868051/1561357393370153065](https://discord.com/channels/1561357391574868051/1561357393370153065)"
-LINE_LIST_LINK = "[https://discord.com/channels/1561357391574868051/1562111061551878215](https://discord.com/channels/1561357391574868051/1562111061551878215)"
-LINE_INPUT_LINK = "[https://discord.com/channels/1561357391574868051/1561357393370153067](https://discord.com/channels/1561357391574868051/1561357393370153067)"
-
-# Path targeting local JSON storage
-DATA_FILE = "bot_data.json"
-
-# Banner URL for Raid Embeds (Set URL string or None)
-RAID_BANNER_URL = None
-
-# Local image file path for Leaderboard & Clan Tags Banner (save your Raid Unity image as leaderboard_banner.jpg in the bot folder)
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-LEADERBOARD_BANNER_PATH = os.path.join(BASE_DIR, "leaderboard_banner.jpg")
-
-# Global states
-active_raids = {}
-notification_subscribers = set()
-user_points = {}        # user_id -> int (All-time Points)
-points_history = []     # list of {"uid": int, "amount": int, "ts": float}
-raid_history = []       # list of all completed raid dicts
-user_joined_counts = {}
-user_streaks = {}       # user_id -> int
-host_counts = {}
-watchlist = {}          # roblox_username -> {"user_id": int, "last_status": str, "last_spotted": str}
-loa_records = {}        # user_id -> {"reason": str, "start": str}
-verified_users = {}     # discord_user_id -> {"roblox_name": str, "roblox_id": int}
-total_raids_history = 0
-announcement_message_ids = {}  # guild_id -> message object
-last_raid_timestamp = {}       # guild_id -> datetime
-
-# Tracing pending data deletions (user_id -> asyncio.Task)
-pending_deletions = {}
-
-# Mass leave detection state
-recent_member_leaves = []  # list of (timestamp, user_id, display_name)
-last_mass_leave_alert_ts = 0.0
-
-# Task tracking for 3-hour raid pings (guild_id -> asyncio.Task)
-raid_reminder_tasks = {}
-
-# Line Check Global State
-active_line_check = {
-    "active": False,
-    "message_id": None,
-    "lines": {}  # line_number (int 1-100) -> user_id (int)
-}
-
-
-def load_data():
-    global notification_subscribers, user_points, points_history, raid_history, user_joined_counts, user_streaks, total_raids_history, host_counts, watchlist, loa_records, verified_users, active_raids, active_line_check
-    if os.path.exists(DATA_FILE):
-        try:
-            with open(DATA_FILE, "r") as f:
-                content = f.read().strip()
-                if not content:
-                    return
-                data = json.loads(content)
-                notification_subscribers = set(int(uid) for uid in data.get("subscribers", []))
-                raw_pts = data.get("user_points", data.get("user_xp", {}))
-                user_points = {int(k): v for k, v in raw_pts.items()}
-                points_history = data.get("points_history", data.get("xp_history", []))
-                raid_history = data.get("raid_history", [])
-                user_joined_counts = {int(k): v for k, v in data.get("user_joined_counts", {}).items()}
-                user_streaks = {int(k): v for k, v in data.get("user_streaks", {}).items()}
-                total_raids_history = data.get("total_raids_history", 0)
-                host_counts = {int(k): v for k, v in data.get("host_counts", {}).items()}
-                watchlist = data.get("watchlist", {})
-                loa_records = {int(k): v for k, v in data.get("loa_records", {}).items()}
-                verified_users = {int(k): v for k, v in data.get("verified_users", {}).items()}
-
-                saved_lc = data.get("active_line_check")
-                if saved_lc and saved_lc.get("active"):
-                    active_line_check["active"] = True
-                    active_line_check["message_id"] = saved_lc.get("message_id")
-                    active_line_check["lines"] = {int(k): int(v) for k, v in saved_lc.get("lines", {}).items()}
-
-                saved_raids = data.get("active_raids", {})
-                for g_id_str, r_data in saved_raids.items():
-                    if r_data and r_data.get("active"):
-                        g_id = int(g_id_str)
-                        active_raids[g_id] = {
-                            "active": True,
-                            "operation_name": r_data["operation_name"],
-                            "target": r_data["target"],
-                            "server_link": r_data["server_link"],
-                            "raid_id": r_data["raid_id"],
-                            "responders": [int(u) for u in r_data.get("responders", [])],
-                            "join_awarded": [int(u) for u in r_data.get("join_awarded", [])],
-                            "host_id": int(r_data["host_id"]),
-                            "start_time": datetime.datetime.fromisoformat(r_data["start_time"]),
-                            "message_id": r_data.get("message_id"),
-                            "channel_id": r_data.get("channel_id", ANNOUNCEMENT_CHANNEL_ID),
-                            "voice_channel_id": r_data.get("voice_channel_id")
-                        }
-
-                print("✅ Successfully loaded persistent bot data!")
-        except Exception as e:
-            print(f"Notice: Could not load data file due to: {e}")
-
-
-def save_data():
-    try:
-        cutoff_ts = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=35)).timestamp()
-        pruned_history = [entry for entry in points_history if entry.get("ts", 0) >= cutoff_ts]
-
-        serialized_raids = {}
-        for g_id, r_data in active_raids.items():
-            if r_data and r_data.get("active"):
-                host_id = r_data.get("host_id") or (r_data["host"].id if r_data.get("host") else 0)
-                serialized_raids[str(g_id)] = {
-                    "active": True,
-                    "operation_name": r_data["operation_name"],
-                    "target": r_data["target"],
-                    "server_link": r_data["server_link"],
-                    "raid_id": r_data["raid_id"],
-                    "responders": list(r_data.get("responders", [])),
-                    "join_awarded": list(r_data.get("join_awarded", [])),
-                    "host_id": host_id,
-                    "start_time": r_data["start_time"].isoformat(),
-                    "message_id": r_data.get("message_id"),
                     "channel_id": r_data.get("channel_id", ANNOUNCEMENT_CHANNEL_ID),
                     "voice_channel_id": r_data.get("voice_channel_id")
                 }
@@ -412,7 +249,7 @@ def place_user_in_line(user_id: int, new_spot: int):
 
 
 async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> str | None:
-    url = f"[https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=](https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=){user_id}&size=150x150&format=Png&isCircular=false"
+    url = f"https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds={user_id}&size=150x150&format=Png&isCircular=false"
     try:
         async with session.get(url, timeout=5) as resp:
             if resp.status == 200:
@@ -428,7 +265,7 @@ async def get_user_avatar_url(session: aiohttp.ClientSession, user_id: int) -> s
 async def scan_public_servers_for_player(session: aiohttp.ClientSession, place_id: int, user_id: int) -> str | None:
     cursor = ""
     for _ in range(5):
-        url = f"[https://games.roblox.com/v1/games/](https://games.roblox.com/v1/games/){place_id}/servers/Public?limit=100&cursor={cursor}"
+        url = f"https://games.roblox.com/v1/games/{place_id}/servers/Public?limit=100&cursor={cursor}"
         try:
             async with session.get(url, timeout=5) as resp:
                 if resp.status != 200:
@@ -456,7 +293,7 @@ def get_active_raid():
 
 def get_vc_link(guild_id: int, voice_channel_id: int | None) -> str | None:
     if guild_id and voice_channel_id:
-        return f"[https://discord.com/channels/](https://discord.com/channels/){guild_id}/{voice_channel_id}"
+        return f"https://discord.com/channels/{guild_id}/{voice_channel_id}"
     return None
 
 
@@ -603,10 +440,6 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
         timestamp=now
     )
 
-    # Attach banner file directly inside the embed card as requested
-    if get_leaderboard_banner_file():
-        embed.set_image(url="attachment://leaderboard_banner.jpg")
-
     if not sorted_scores:
         embed.description += f"\n\n*No points recorded for this {period_title.lower()} period yet.*"
         embed.set_footer(text=f"Page 1/1 • {period_title} Leaderboard")
@@ -631,7 +464,7 @@ def build_leaderboard_embed(period: str = "monthly", page: int = 0) -> tuple[dis
 
 class LeaderboardView(ui.View):
     def __init__(self, period: str = "monthly", page: int = 0):
-        super().__init__(timeout=None)  # Infinite timeout so the command is permanently usable forever
+        super().__init__(timeout=None)
         self.period = period
         self.page = page
         _, self.total_pages = build_leaderboard_embed(self.period, self.page)
@@ -643,7 +476,7 @@ class LeaderboardView(ui.View):
 
     @ui.button(label="Previous", style=discord.ButtonStyle.secondary)
     async def prev_btn(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.defer()  # Prevent discord interaction timeout error
+        await interaction.response.defer()
         self.page = max(0, self.page - 1)
         embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
         self._sync()
@@ -655,7 +488,7 @@ class LeaderboardView(ui.View):
 
     @ui.button(label="Next", style=discord.ButtonStyle.secondary)
     async def next_btn(self, interaction: discord.Interaction, button: ui.Button):
-        await interaction.response.defer()  # Prevent discord interaction timeout error
+        await interaction.response.defer()
         self.page = min(self.total_pages - 1, self.page + 1)
         embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
         self._sync()
@@ -827,7 +660,7 @@ async def finalize_raid_conclusion(
     responders_list = list(responders.keys()) if isinstance(responders, dict) else list(responders)
 
     host_bonus_pts = 2
-    mvp_bonus_pts = 1  # MVP gets +1 point extra
+    mvp_bonus_pts = 1
 
     elapsed_seconds = elapsed.total_seconds()
     base_duration_pts = get_duration_points(elapsed_seconds)
@@ -841,7 +674,7 @@ async def finalize_raid_conclusion(
         if uid not in loa_records:
             user_streaks[uid] = user_streaks.get(uid, 0) + 1
 
-    awarded_summary = {}  # uid -> total points awarded this raid
+    awarded_summary = {}
 
     if valid_hour_awards:
         for uid, raw_pts in valid_hour_awards.items():
@@ -1255,7 +1088,6 @@ class RallyBot(commands.Bot):
         user_id = member.id
         now_ts = datetime.datetime.now(datetime.timezone.utc).timestamp()
 
-        # Mass leave detection (5+ members leaving within 60 seconds)
         recent_member_leaves.append((now_ts, user_id, f"{member.display_name} (`{member}`)"))
         recent_member_leaves = [entry for entry in recent_member_leaves if now_ts - entry[0] <= 60.0]
 
@@ -1359,7 +1191,7 @@ class RallyBot(commands.Bot):
 
                 try:
                     presence_payload = {"userIds": [user_id]}
-                    async with session.post("[https://presence.roblox.com/v1/presence/users](https://presence.roblox.com/v1/presence/users)", json=presence_payload, timeout=5) as resp:
+                    async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload, timeout=5) as resp:
                         if resp.status == 200:
                             p_data = await resp.json()
                             presences = p_data.get("userPresences", [])
@@ -1408,7 +1240,7 @@ class RallyBot(commands.Bot):
 
                                             view = None
                                             if job_id and place_id:
-                                                ropro_join_url = f"[https://www.roblox.com/games/start?placeId=](https://www.roblox.com/games/start?placeId=){place_id}&gameInstanceId={job_id}"
+                                                ropro_join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
                                                 view = WatchlistActionView(join_url=ropro_join_url)
 
                                             ping_content = f"<@&{WATCHLIST_PING_ROLE_ID}> 🎯 **TARGET SPOTTED!**"
@@ -1429,6 +1261,15 @@ class RallyBot(commands.Bot):
 
 
 bot = RallyBot()
+
+
+@bot.tree.error
+async def on_app_command_error(interaction: discord.Interaction, error: app_commands.AppCommandError):
+    if isinstance(error, app_commands.CheckFailure):
+        if not interaction.response.is_done():
+            await interaction.response.send_message("❌ You do not have permission to use this command.", ephemeral=True)
+        return
+    raise error
 
 
 def check_raid_list_permissions():
@@ -1454,7 +1295,7 @@ async def verify(interaction: discord.Interaction, username: str):
     try:
         async with aiohttp.ClientSession() as session:
             payload = {"usernames": [username], "excludeBannedUsers": True}
-            async with session.post("[https://users.roblox.com/v1/usernames/users](https://users.roblox.com/v1/usernames/users)", json=payload, timeout=5) as resp:
+            async with session.post("https://users.roblox.com/v1/usernames/users", json=payload, timeout=5) as resp:
                 if resp.status != 200:
                     await interaction.followup.send("❌ Failed to reach Roblox API.", ephemeral=True)
                     return
@@ -1468,7 +1309,7 @@ async def verify(interaction: discord.Interaction, username: str):
                 name = users[0]["name"]
                 display_name = users[0]["displayName"]
 
-            async with session.get(f"[https://users.roblox.com/v1/users/](https://users.roblox.com/v1/users/){user_id}", timeout=5) as u_resp:
+            async with session.get(f"https://users.roblox.com/v1/users/{user_id}", timeout=5) as u_resp:
                 if u_resp.status != 200:
                     await interaction.followup.send("❌ Could not fetch Roblox account details.", ephemeral=True)
                     return
@@ -2149,7 +1990,7 @@ async def snipe(interaction: discord.Interaction, username: str):
     try:
         async with aiohttp.ClientSession() as session:
             payload = {"usernames": [username], "excludeBannedUsers": True}
-            async with session.post("[https://users.roblox.com/v1/usernames/users](https://users.roblox.com/v1/usernames/users)", json=payload, timeout=5) as resp:
+            async with session.post("https://users.roblox.com/v1/usernames/users", json=payload, timeout=5) as resp:
                 data = await resp.json()
                 users = data.get("data", [])
                 if not users:
@@ -2159,7 +2000,7 @@ async def snipe(interaction: discord.Interaction, username: str):
                 name = users[0]["name"]
 
             presence_payload = {"userIds": [user_id]}
-            async with session.post("[https://presence.roblox.com/v1/presence/users](https://presence.roblox.com/v1/presence/users)", json=presence_payload, timeout=5) as p_resp:
+            async with session.post("https://presence.roblox.com/v1/presence/users", json=presence_payload, timeout=5) as p_resp:
                 p_data = await p_resp.json()
                 presences = p_data.get("userPresences", [])
                 presence = presences[0] if presences else {}
@@ -2174,7 +2015,7 @@ async def snipe(interaction: discord.Interaction, username: str):
                     if not job_id and place_id:
                         job_id = await scan_public_servers_for_player(session, place_id, user_id)
                     if job_id and place_id:
-                        join_url = f"[https://www.roblox.com/games/start?placeId=](https://www.roblox.com/games/start?placeId=){place_id}&gameInstanceId={job_id}"
+                        join_url = f"https://www.roblox.com/games/start?placeId={place_id}&gameInstanceId={job_id}"
                         view = WatchlistActionView(join_url=join_url)
                         await interaction.followup.send(embed=embed, view=view, ephemeral=True)
                         return
@@ -2210,7 +2051,7 @@ async def watchadd(interaction: discord.Interaction, username: str):
     try:
         async with aiohttp.ClientSession() as session:
             payload = {"usernames": [username], "excludeBannedUsers": True}
-            async with session.post("[https://users.roblox.com/v1/usernames/users](https://users.roblox.com/v1/usernames/users)", json=payload, timeout=5) as resp:
+            async with session.post("https://users.roblox.com/v1/usernames/users", json=payload, timeout=5) as resp:
                 data = await resp.json()
                 users = data.get("data", [])
                 if not users:
@@ -2273,7 +2114,7 @@ async def testraid(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
     embed = discord.Embed(
         title="⚔️ TEST RAID — TARGET GROUP",
-        description="👑 **Host:** TestHost\n🔗 **Private server:** [https://roblox.com](https://roblox.com)\n⏰ **When:** Right now",
+        description="👑 **Host:** TestHost\n🔗 **Private server:** https://roblox.com\n⏰ **When:** Right now",
         color=discord.Color.red()
     )
     await interaction.followup.send(embed=embed, ephemeral=False)
