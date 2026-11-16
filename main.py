@@ -44,7 +44,7 @@ DATA_FILE = "bot_data.json"
 # Banner URL for Raid Embeds (Set URL string or None)
 RAID_BANNER_URL = None
 
-# Local image file path for Leaderboard & Clan Tags Banner (save your Raid Unity image as leaderboard_banner.jpg in the bot folder)
+# Local image file path for Clan Tags Banner
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 LEADERBOARD_BANNER_PATH = os.path.join(BASE_DIR, "leaderboard_banner.jpg")
 
@@ -480,11 +480,7 @@ class LeaderboardView(ui.View):
         self.page = max(0, self.page - 1)
         embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
         self._sync()
-        banner_file = get_leaderboard_banner_file()
-        if banner_file:
-            await interaction.edit_original_response(embed=embed, view=self, attachments=[banner_file])
-        else:
-            await interaction.edit_original_response(embed=embed, view=self)
+        await interaction.edit_original_response(embed=embed, view=self)
 
     @ui.button(label="Next", style=discord.ButtonStyle.secondary)
     async def next_btn(self, interaction: discord.Interaction, button: ui.Button):
@@ -492,11 +488,7 @@ class LeaderboardView(ui.View):
         self.page = min(self.total_pages - 1, self.page + 1)
         embed, self.total_pages = build_leaderboard_embed(self.period, self.page)
         self._sync()
-        banner_file = get_leaderboard_banner_file()
-        if banner_file:
-            await interaction.edit_original_response(embed=embed, view=self, attachments=[banner_file])
-        else:
-            await interaction.edit_original_response(embed=embed, view=self)
+        await interaction.edit_original_response(embed=embed, view=self)
 
 
 async def raid_three_hour_reminder(guild: discord.Guild, raid_id: int):
@@ -1605,12 +1597,11 @@ async def raidstart(interaction: discord.Interaction, operation_name: str, targe
         for member in verified_role.members:
             if not member.bot:
                 try:
-                    dm_embed = discord.Embed(
-                        title="🚨 RAID INITIATED",
-                        description=f"• **Raid on {target}** | **Operation:** {operation_name}\n\nClick below to join instantly:",
-                        color=discord.Color.red()
+                    await member.send(
+                        content="🚨 **EMERGENCY RAID ALERT!** An active operation is underway, join immediately:",
+                        embed=embed,
+                        view=dm_view
                     )
-                    await member.send(embed=dm_embed, view=dm_view)
                     await asyncio.sleep(0.4)
                 except Exception:
                     pass
@@ -1777,11 +1768,7 @@ async def leaderboard(interaction: discord.Interaction, period: str = "monthly")
     await interaction.response.defer(ephemeral=False)
     embed, _ = build_leaderboard_embed(period, 0)
     view = LeaderboardView(period=period, page=0)
-    banner_file = get_leaderboard_banner_file()
-    if banner_file:
-        await interaction.followup.send(embed=embed, view=view, file=banner_file)
-    else:
-        await interaction.followup.send(embed=embed, view=view)
+    await interaction.followup.send(embed=embed, view=view)
 
 
 @bot.tree.command(name="clantags", description="Post the official Clan Tags information embed (Admin only)")
@@ -2108,23 +2095,43 @@ async def watchlist_cmd(interaction: discord.Interaction):
     await interaction.followup.send(embed=embed, ephemeral=True)
 
 
-@bot.tree.command(name="testraid", description="Test raid alert and announcement layout (Admin only)")
+@bot.tree.command(name="testraid", description="Test raid alert and announcement layout with all buttons (Admin only)")
 @app_commands.checks.has_permissions(administrator=True)
 async def testraid(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=True)
-    embed = discord.Embed(
-        title="⚔️ TEST RAID — TARGET GROUP",
-        description="👑 **Host:** TestHost\n🔗 **Private server:** https://roblox.com\n⏰ **When:** Right now",
-        color=discord.Color.red()
+    vc_id = interaction.user.voice.channel.id if getattr(interaction.user, "voice", None) and interaction.user.voice.channel else None
+    vc_url = get_vc_link(interaction.guild_id, vc_id)
+
+    test_raid_data = {
+        "operation_name": "Extermination",
+        "target": "TEST TARGET GROUP",
+        "server_link": "https://roblox.com",
+        "raid_id": 999,
+        "responders": [interaction.user.id],
+        "host": interaction.user,
+        "host_id": interaction.user.id,
+        "start_time": datetime.datetime.now(datetime.timezone.utc),
+        "voice_channel_id": vc_id
+    }
+
+    embed = build_raid_embed(test_raid_data)
+    channel_view = RaidButtons(server_url="https://roblox.com", vc_url=vc_url, is_dm=False)
+    dm_view = RaidButtons(server_url="https://roblox.com", vc_url=vc_url, is_dm=True)
+
+    await interaction.channel.send(
+        content="🚨 **EMERGENCY RAID ALERT!** An active operation is underway, join immediately:",
+        embed=embed,
+        view=channel_view
     )
-    await interaction.followup.send(embed=embed, ephemeral=False)
     try:
         await interaction.user.send(
-            content="Here is your test raid preview (sent via DM):",
-            embed=embed
+            content="🚨 **EMERGENCY RAID ALERT!** An active operation is underway, join immediately:",
+            embed=embed,
+            view=dm_view
         )
     except Exception:
         pass
+    await interaction.followup.send("✅ Test raid with all buttons sent to this channel and your DMs!", ephemeral=True)
 
 
 @bot.tree.command(name="checklineslist", description="Start and post the 1-100 raid line check queue (Authorized roles only)")
@@ -2293,11 +2300,7 @@ async def globalleaderboard(interaction: discord.Interaction):
     await interaction.response.defer(ephemeral=False)
     embed, _ = build_leaderboard_embed("monthly", 0)
     view = LeaderboardView(period="monthly", page=0)
-    banner_file = get_leaderboard_banner_file()
-    if banner_file:
-        await interaction.followup.send(embed=embed, view=view, file=banner_file)
-    else:
-        await interaction.followup.send(embed=embed, view=view)
+    await interaction.followup.send(embed=embed, view=view)
 
 
 @bot.tree.command(name="resetpoints", description="Wipe all points, history, and streaks to start fresh (Admin only)")
